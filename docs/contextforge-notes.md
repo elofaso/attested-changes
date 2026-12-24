@@ -20,6 +20,10 @@ Short names for the sources:
 - [cpex-models] https://raw.githubusercontent.com/IBM/cpex/0.1.x/cpex/framework/models.py
 - [cpex-base] https://raw.githubusercontent.com/IBM/cpex/0.1.x/cpex/framework/base.py
 - [cpex-manager] https://raw.githubusercontent.com/IBM/cpex/0.1.x/cpex/framework/manager.py
+- [cpex-settings] https://raw.githubusercontent.com/IBM/cpex/0.1.x/cpex/framework/settings.py
+- [gw-main] https://raw.githubusercontent.com/IBM/mcp-context-forge/main/mcpgateway/main.py
+- [gw-plugin-manager] https://raw.githubusercontent.com/IBM/mcp-context-forge/main/mcpgateway/plugins/gateway_plugin_manager.py
+- [gw-plugin-init] https://raw.githubusercontent.com/IBM/mcp-context-forge/main/mcpgateway/plugins/__init__.py
 - [cpex-memory] https://raw.githubusercontent.com/IBM/cpex/0.1.x/cpex/framework/memory.py
 
 ## Versions and packages
@@ -88,7 +92,17 @@ plugins:
       plans_dir: /etc/attested-changes/plans
 ```
 
+Also set `PLUGINS_FAIL_ON_PLUGIN_ERROR=true` (see below).
+
 Leave `conditions` empty: a plugin whose conditions do not match is skipped [cpex-manager].
+
+Attribute and enum names: `PluginConfig.mode` is a `PluginMode` `StrEnum` (`sequential`, `transform`, `audit`, `concurrent`, `fire_and_forget`, `disabled`; default `sequential`) and `PluginConfig.on_error` is an `OnError` `StrEnum` (`fail`, `ignore`, `disable`; default `fail`). A `mode="before"` validator rewrites `enforce` to `sequential`, `permissive` to `transform`, and `enforce_ignore_error` to `sequential` with `on_error: ignore`, so a plugin never sees the legacy names [cpex-models]. The adapter treats anything but `sequential` + `fail` as a misconfiguration (see below); a `disabled` plugin is not constructed [cpex-manager].
+
+A constructor that raises does **not** stop the gateway by default: `PluginManager.initialize` logs the error and skips the plugin (`if not settings.fail_on_plugin_error: ... continue`, manager.py lines 1765-1772 [cpex-manager]; `fail_on_plugin_error: bool = False`, env `PLUGINS_FAIL_ON_PLUGIN_ERROR` [cpex-settings]). With it `true`, `initialize` raises `RuntimeError`, which the gateway's lifespan re-raises [gw-main]. So a plugin that raises by default leaves every call ungated.
+
+The adapter therefore reads the same value cpex does: `from cpex.framework.settings import settings`, then `settings.fail_on_plugin_error` (a `LazySettingsWrapper` property over `PluginsStartupSettings`, env prefix `PLUGINS_`, also read from `.env`) [cpex-settings]; `manager.py` imports the same object [cpex-manager]. On a misconfiguration it raises if the value is true. If it is false or cannot be read, the adapter loads and refuses every call with `PLUGIN_MISCONFIGURED`. That refusal is ignored in `audit`, `transform` and `fire_and_forget` mode, so still set `PLUGINS_FAIL_ON_PLUGIN_ERROR=true`.
+
+At startup the gateway builds the default manager in its lifespan (`await get_plugin_manager()`, re-raising) when plugins are enabled [gw-main]. Other contexts get their own manager, built on first use from the YAML config plus per-tool bindings and Redis mode overrides, which re-runs the constructor [gw-plugin-manager]. What the client sees if that later build raises: not traced.
 
 ## Paths where the gate is not in the way, or behaves unexpectedly
 
@@ -100,5 +114,7 @@ Each matters for the design claim that every call is gated.
 - Another payload-modifying plugin running after this one can change `name` or `args` after they were admitted. Run this plugin after all of those (highest `priority` number) [cpex-manager].
 - The post hook also runs after a failed or timed-out call, and after failures raised before the pre hook ran [tool-service].
 - Multiple gateway workers or a restart each hold their own gate state (a property of the M2 in-memory design, not of ContextForge).
+- So does each plugin manager. A tool with its own binding, or another team, can get a separate manager and so a separate plugin instance, within one worker [gw-plugin-manager]. One lease then has one cursor per instance.
+- A per-tool binding or Redis override can set the plugin to a mode that ignores refusals, or to `disabled`; turning plugins off in the gateway removes the gate altogether [gw-plugin-manager] [gw-plugin-init].
 
 Not checked: the other hook call sites (prompts, resources), whether any other tool execution path exists outside `tool_service.py`, and what the client receives for a blocked call.

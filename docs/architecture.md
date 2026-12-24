@@ -30,6 +30,7 @@ Every control above is enforced by code in the gateway, lease service or verifie
 
 ## Decisions (2026-12-24)
 - A: ContextForge plugin, thin, with gate/lease/verifier logic in a gateway-independent Python library.
+  - A1 (2026-12-24, after M2): the adapter fails closed in every reachable configuration. At construction it validates mode (`sequential` only), `on_error` (`fail` only) and the plan files. On any problem it reads cpex's `fail_on_plugin_error`: true, raise so the gateway refuses to start; false or unreadable, construct in a degraded state that refuses every call with `PLUGIN_MISCONFIGURED`, recorded in the enforcer's events. Reason: cpex skips a plugin whose constructor raises unless that setting is true, so a plain raise would remove the gate. Remaining gaps, to be listed in the control map: `audit`, `transform` and `fire_and_forget` with the setting false (the framework ignores blocks), `disabled` mode (never constructed), per-tool mode overrides (re-run this logic per rebuild).
 - B: AWS first (lease becomes a real STS credential boundary); Kubernetes a candidate second target.
 - C: Pluggable ticket adapter, file-backed fake first, Jira Cloud second.
 - D: Ed25519 signatures on approvals and leases; gateway verifies offline.

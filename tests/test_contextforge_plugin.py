@@ -1,6 +1,7 @@
 import asyncio
 import importlib
 import json
+import re
 import sys
 from datetime import UTC, datetime, timedelta
 
@@ -16,8 +17,12 @@ HEADERS = {"x-attested-lease": "lease-1", "x-attested-session": "session-1"}
 
 
 @pytest.fixture
-def module(monkeypatch):
-    stub.install(monkeypatch)
+def settings(monkeypatch):
+    return stub.install(monkeypatch)
+
+
+@pytest.fixture
+def module(monkeypatch, settings):
     monkeypatch.delitem(sys.modules, MODULE, raising=False)
     yield importlib.import_module(MODULE)
     sys.modules.pop(MODULE, None)
@@ -121,10 +126,118 @@ def test_unreadable_args_block(plugin):
     assert result.violation.code == "NO_LEASE"
 
 
-@pytest.mark.parametrize("config", [None, {}, {"plans_dir": ".", "extra": 1}])
-def test_bad_config_refused(module, config):
-    with pytest.raises(ValueError, match="plans_dir"):
-        module.AttestedChangesPlugin(stub.PluginConfig(config=config))
+@pytest.mark.parametrize("mode", ["sequential", "enforce"])
+@pytest.mark.parametrize("fail_on_error", [True, False])
+def test_blocking_mode_accepted(module, settings, tmp_path, mode, fail_on_error):
+    settings.value = fail_on_error
+    config = stub.PluginConfig(config={"plans_dir": str(tmp_path)}, mode=mode, on_error="fail")
+    plugin = module.AttestedChangesPlugin(config)
+    assert pre(plugin, context()).violation.code == "NO_LEASE"  # not degraded
+
+
+# (PluginConfig overrides, plan files to write, patterns the reasons must match).
+# "{dir}" in a config value stands for the temporary plans directory.
+GOOD = {"plans_dir": "{dir}"}
+BAD_CONFIGS = {
+    "audit": ({"mode": "audit"}, {}, ["'audit'"]),
+    "transform": ({"mode": "transform"}, {}, ["'transform'"]),
+    "concurrent": ({"mode": "concurrent"}, {}, ["'concurrent'.*parallel"]),
+    "permissive": ({"mode": "permissive"}, {}, ["'transform'.*'permissive'"]),
+    "fire_and_forget": ({"mode": "fire_and_forget"}, {}, ["'fire_and_forget'"]),
+    "ignore": ({"on_error": "ignore"}, {}, ["on_error.*'ignore'"]),
+    "disable": ({"on_error": "disable"}, {}, ["on_error.*'disable'"]),
+    "no_config": ({"config": None}, {}, ["no 'plans_dir'"]),
+    "not_a_mapping": ({"config": ["plans"]}, {}, ["must be a mapping.*'plans'"]),
+    "extra_key": ({"config": {**GOOD, "extra": 1}}, {}, ["exactly one key.*'extra'"]),
+    "empty_plans_dir": ({"config": {"plans_dir": ""}}, {}, ["non-empty string"]),
+    "number_plans_dir": ({"config": {"plans_dir": 5}}, {}, ["non-empty string, not 5"]),
+    "missing_dir": ({"config": {"plans_dir": "{dir}/nope"}}, {}, ["not found.*nope"]),
+    "bad_files": ({}, {"a.json": "{", "b.json": "{}"}, ["a[.]json", "b[.]json"]),
+    "everything": (
+        {"mode": "audit", "on_error": "ignore", "config": {**GOOD, "extra": 1}},
+        {"a.json": "{"},
+        ["'audit'", "on_error.*'ignore'", "'extra'", "a[.]json"],
+    ),
+}
+
+
+def bad_config(tmp_path, case):
+    overrides, files, patterns = BAD_CONFIGS[case]
+    # A valid plan beside the problem, so a degraded plugin has one it could admit.
+    (tmp_path / "plan.json").write_text(json.dumps(plan_dict()))
+    for name, content in files.items():
+        (tmp_path / name).write_text(content)
+    config = overrides.get("config", GOOD)
+    if isinstance(config, dict):
+        config = {
+            key: value.replace("{dir}", str(tmp_path)) if isinstance(value, str) else value
+            for key, value in config.items()
+        }
+    return stub.PluginConfig(**{**overrides, "config": config}), patterns
+
+
+@pytest.mark.parametrize("case", BAD_CONFIGS)
+def test_bad_configuration_raises_when_cpex_stops_on_errors(module, settings, tmp_path, case):
+    settings.value = True
+    config, patterns = bad_config(tmp_path, case)
+    with pytest.raises(ValueError) as raised:
+        module.AttestedChangesPlugin(config)
+    for pattern in patterns:
+        assert re.search(pattern, str(raised.value))
+
+
+def assert_degraded(plugin, patterns):
+    now = datetime.now(UTC)
+    plugin.lease_store.put(
+        make_lease(
+            Plan.from_dict(plan_dict()),
+            issued_at=now - timedelta(minutes=1),
+            expires_at=now + timedelta(hours=1),
+        )
+    )
+    # A call that a good configuration would admit, then one it would refuse.
+    for number, name in enumerate(["host.stop", "host.delete"]):
+        ctx = context(f"req-{number}")
+        result = pre(plugin, ctx, name=name)
+        assert not result.continue_processing
+        assert result.violation.code == "PLUGIN_MISCONFIGURED"
+        for pattern in patterns:
+            assert re.search(pattern, result.violation.description)
+        event = plugin.enforcer.events[-1]
+        assert isinstance(event, AdmitEvent)
+        assert (event.request_id, event.tool) == (f"req-{number}", name)
+        assert not event.decision.allowed
+        assert event.decision.code == "PLUGIN_MISCONFIGURED"
+        assert event.decision.message == result.violation.description
+    assert len(plugin.enforcer.events) == 2
+
+
+@pytest.mark.parametrize("case", BAD_CONFIGS)
+def test_bad_configuration_refuses_every_call_otherwise(module, tmp_path, case):
+    config, patterns = bad_config(tmp_path, case)
+    assert_degraded(module.AttestedChangesPlugin(config), patterns)
+
+
+def test_unreadable_setting_behaves_as_false(module, settings, tmp_path):
+    settings.value, settings.unreadable = True, True
+    config, patterns = bad_config(tmp_path, "everything")
+    assert_degraded(module.AttestedChangesPlugin(config), patterns)
+
+
+def test_missing_settings_module_behaves_as_false(module, monkeypatch, tmp_path):
+    monkeypatch.setitem(sys.modules, "cpex.framework.settings", None)
+    config, patterns = bad_config(tmp_path, "audit")
+    assert_degraded(module.AttestedChangesPlugin(config), patterns)
+
+
+def test_degraded_post_invoke_records_only_completion(module, tmp_path):
+    config, _ = bad_config(tmp_path, "audit")
+    plugin = module.AttestedChangesPlugin(config)
+    ctx = context()
+    pre(plugin, ctx)
+    assert post(plugin, ctx, {"content": []}).continue_processing
+    refused, done = plugin.enforcer.events
+    assert isinstance(refused, AdmitEvent) and isinstance(done, CompleteEvent)
 
 
 def test_import_without_contextforge_names_the_extra(monkeypatch):

@@ -1,19 +1,42 @@
 """ContextForge plugin: marshals tool hooks into ``Enforcer`` calls. No policy here.
 
-Built from docs/contextforge-notes.md. Things the gateway has to be configured
-for, none of which this code can check:
+Built from docs/contextforge-notes.md.
+
+The plugin must run with ``mode: sequential`` and ``on_error: fail``, with a
+config of exactly ``{"plans_dir": ...}`` naming a directory whose plan files all
+load. The constructor checks all of this, and one of two things happens if any
+of it is wrong:
+
+* ``PLUGINS_FAIL_ON_PLUGIN_ERROR=true``: the constructor raises ``ValueError``
+  listing every problem, so cpex fails to initialize and the gateway refuses to
+  start.
+* ``false`` (the cpex default), or the setting cannot be read: the plugin loads
+  degraded and refuses every tool call with ``PLUGIN_MISCONFIGURED``. It does
+  not raise, because cpex would then skip it and serve calls ungated.
+
+Gaps this code cannot close:
+
+* In ``audit``, ``transform`` or ``fire_and_forget`` mode with the setting
+  ``false``, the framework ignores the refusals, so calls go through.
+* A plugin in ``disabled`` mode is never constructed, so nothing here can refuse
+  the call. Nor can it when plugins are turned off in the gateway.
+* Per-tool mode overrides make the gateway build another plugin manager, which
+  runs these checks again. An override to one of the modes above has the same
+  gap, and each manager holds its own gate state.
+
+Other things the gateway has to be configured for, none of which this code can
+check:
 
 * Plugins see the headers bound for the upstream server, not the caller's. The
   two ``x-attested-*`` headers arrive only with ``ENABLE_HEADER_PASSTHROUGH=true``
   and both names on the passthrough allowlist; otherwise every call is refused
   with ``NO_LEASE``.
-* The plugin must run with ``mode: sequential`` and ``on_error: fail``. In
-  ``audit`` or ``transform`` mode the framework ignores a refusal.
 * The lease store is in memory and starts empty. Only code holding this object
   can fill it, so under a real gateway every call is refused until M3 replaces
   it with the lease service.
 """
 
+import logging
 from collections.abc import Mapping
 from typing import Any
 
@@ -35,10 +58,20 @@ except ImportError as exc:
     ) from exc
 
 from ..enforcer import CallContext, Enforcer, InMemoryLeaseStore, PlanRegistry
+from ..gate import RefusalCode
+
+_LOG = logging.getLogger(__name__)
 
 LEASE_HEADER = "x-attested-lease"
 SESSION_HEADER = "x-attested-session"
 _STATE_KEY = "attested_changes.call"
+_MODE_PROBLEMS = {
+    "audit": "the framework ignores a refusal",
+    "transform": "the framework ignores a refusal (legacy 'permissive' maps to this)",
+    "fire_and_forget": "the framework ignores a refusal",
+    "concurrent": "it can block, but runs this plugin in parallel with others, "
+    "which the gate does not support",
+}
 
 
 def _plain(value: Any) -> Any:
@@ -51,6 +84,62 @@ def _plain(value: Any) -> Any:
     if isinstance(value, list):
         return [_plain(item) for item in value]
     return value
+
+
+def _blocking_problems(config: PluginConfig) -> list[str]:
+    """Reasons why a refusal, or a crash in this plugin, might not stop a call.
+
+    cpex maps the legacy mode ``enforce`` to ``sequential`` before this sees it.
+    """
+    problems = []
+    mode, on_error = str(config.mode), str(config.on_error)
+    if mode != "sequential":
+        problem = _MODE_PROBLEMS.get(mode, "it is not supported")
+        problems.append(f"plugin mode must be 'sequential', not {mode!r}: {problem}")
+    if on_error != "fail":
+        problems.append(
+            f"plugin on_error must be 'fail', not {on_error!r}: "
+            "a plugin error or timeout would let the call through"
+        )
+    return problems
+
+
+def _config_problems(settings: Any, registry: PlanRegistry) -> list[str]:
+    """Check the plugin's own config and load its plans into ``registry``."""
+    if not isinstance(settings, Mapping):
+        return [f"plugin config must be a mapping holding 'plans_dir', not {settings!r}"]
+    problems = []
+    extra = sorted(repr(key) for key in settings if key != "plans_dir")
+    if extra:
+        problems.append(
+            "plugin config must hold exactly one key, 'plans_dir'; "
+            f"unexpected: {', '.join(extra)}"
+        )
+    plans_dir = settings.get("plans_dir")
+    if "plans_dir" not in settings:
+        problems.append("plugin config has no 'plans_dir'")
+    elif not isinstance(plans_dir, str) or not plans_dir:
+        problems.append(f"plans_dir must be a non-empty string, not {plans_dir!r}")
+    else:
+        try:
+            registry.load_dir(plans_dir)
+        except Exception as exc:  # any failure to load is a reason to refuse
+            problems.append(f"cannot load plans from {plans_dir!r}: {exc}")
+    return problems
+
+
+def _fail_on_plugin_error() -> bool:
+    """Whether cpex stops the gateway when a plugin's constructor raises.
+
+    ``False`` if the setting cannot be read, so that the plugin does not raise
+    and get skipped.
+    """
+    try:
+        from cpex.framework.settings import settings
+
+        return settings.fail_on_plugin_error is True
+    except Exception:
+        return False
 
 
 def _header(headers: Any, name: str) -> str | None:
@@ -66,20 +155,28 @@ class AttestedChangesPlugin(Plugin):
     """Gates ``tool_pre_invoke`` and records ``tool_post_invoke``."""
 
     def __init__(self, config: PluginConfig) -> None:
-        """Refuses a config other than exactly ``{"plans_dir": ...}``, and bad plan files."""
+        """Check the configuration; raise or load degraded (see the module docstring)."""
         super().__init__(config)
-        settings = config.config or {}
-        if set(settings) != {"plans_dir"}:
-            raise ValueError("plugin config must hold exactly one key, 'plans_dir'")
         registry = PlanRegistry()
-        registry.load_dir(settings["plans_dir"])
+        problems = _blocking_problems(config)
+        problems += _config_problems(config.config or {}, registry)
+        self._misconfigured: str | None = None
+        if problems:
+            reasons = "; ".join(problems)
+            if _fail_on_plugin_error():
+                raise ValueError(reasons)
+            self._misconfigured = f"plugin is misconfigured: {reasons}"
+            _LOG.error("refusing every tool call, %s", self._misconfigured)
         self.lease_store = InMemoryLeaseStore()  # replaced by the lease service in M3
         self.enforcer = Enforcer(registry, self.lease_store)
 
     async def tool_pre_invoke(
         self, payload: ToolPreInvokePayload, context: PluginContext
     ) -> ToolPreInvokeResult:
-        """Block whatever ``Enforcer.admit`` refuses; change nothing otherwise."""
+        """Block whatever ``Enforcer.admit`` refuses; change nothing otherwise.
+
+        A degraded plugin blocks every call with ``PLUGIN_MISCONFIGURED``.
+        """
         request_id = context.global_context.request_id
         try:
             call = CallContext(
@@ -91,7 +188,12 @@ class AttestedChangesPlugin(Plugin):
             )
         except Exception:  # unreadable call: present it as one without a lease
             call = CallContext("", None, payload.name, {}, request_id)
-        decision = self.enforcer.admit(call)
+        if self._misconfigured is None:
+            decision = self.enforcer.admit(call)
+        else:
+            decision = self.enforcer.refuse(
+                call, RefusalCode.PLUGIN_MISCONFIGURED, self._misconfigured
+            )
         if decision.allowed:
             # The post payload has neither arguments nor headers; keep them here.
             context.state[_STATE_KEY] = call

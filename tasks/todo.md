@@ -14,6 +14,7 @@ Decisions and milestones: docs/architecture.md.
 - [x] Thin ContextForge adapter and optional extra: src/attested_changes/contextforge/plugin.py, pyproject.toml, tests/contextforge_stub.py, tests/test_contextforge_plugin.py
 - [x] FakeTarget, GatedTarget and end-to-end run: src/attested_changes/faketarget.py, tests/test_end_to_end.py
 - [x] All tests pass without ContextForge installed: 148 passed
+- [x] A1, adapter fails closed on any init problem (mode, on_error, config, plan files): raises if PLUGINS_FAIL_ON_PLUGIN_ERROR is true, else refuses every call with PLUGIN_MISCONFIGURED: src/attested_changes/contextforge/plugin.py, 182 passed (blocks still ignored in audit/transform/fire_and_forget with the setting false; disabled never constructed)
 ## M3 Lease service with scoped AWS credentials
 ## M4 Verifier and evidence write-back
 ## M5 Injection and tampering suite

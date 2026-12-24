@@ -54,14 +54,14 @@ class PlanRegistry:
         """Load every ``*.json`` plan file in ``path``, all or none.
 
         Refuses a path that is not a directory (``NotADirectoryError``), and a
-        file that is not valid JSON, repeats a key, fails plan validation or
-        declares a ``plan_hash`` other than the computed one (``PlanError``
-        naming the file).
+        file that cannot be read, is not valid JSON, repeats a key, fails plan
+        validation or declares a ``plan_hash`` other than the computed one
+        (``PlanError`` naming every such file).
         """
         directory = Path(path)
         if not directory.is_dir():
             raise NotADirectoryError(f"plans directory not found: {directory}")
-        plans = []
+        plans, errors = [], []
         for file in sorted(directory.glob("*.json")):
             try:
                 data = json.loads(file.read_bytes(), object_pairs_hook=_unique_keys)
@@ -73,9 +73,12 @@ class PlanRegistry:
                 plan = Plan.from_dict(data)
                 if declared is not None and declared != plan_hash(plan):
                     raise PlanError("plan_hash: does not match the plan in this file")
-            except (ValueError, RecursionError) as exc:
-                raise PlanError(f"{file.name}: {exc}") from exc
+            except (OSError, ValueError, RecursionError) as exc:
+                errors.append(f"{file.name}: {exc}")
+                continue
             plans.append(plan)
+        if errors:
+            raise PlanError("; ".join(errors))
         for plan in plans:
             self.add(plan)
 
@@ -202,6 +205,10 @@ class Enforcer:
             return self._record(ctx, _refuse(ctx, exc.code, f"GateError: {exc}"))
         except Exception as exc:  # fail closed
             return self._record(ctx, _refuse(ctx, code, f"{type(exc).__name__}: {exc}"))
+
+    def refuse(self, ctx: CallContext, code: RefusalCode, message: str) -> Decision:
+        """Refuse a call for a reason of the caller's own, and record the refusal."""
+        return self._record(ctx, _refuse(ctx, code, message))
 
     def complete(self, ctx: CallContext, result: Any) -> None:
         """Record that a call came back. Checks nothing and refuses nothing (M4 verifies).

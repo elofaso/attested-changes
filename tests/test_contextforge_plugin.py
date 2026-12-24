@@ -8,8 +8,9 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 import contextforge_stub as stub
-from attested_changes import AdmitEvent, CompleteEvent, Plan
-from conftest import make_lease, plan_dict
+from attested_changes import AdmitEvent, CompleteEvent, Plan, approve, utc_now
+from attested_changes.leaseservice_http import LeaseServiceClient, serve
+from conftest import make_lease, make_service, plan_dict
 
 MODULE = "attested_changes.contextforge.plugin"
 HOST = {"host": "a.example.com"}
@@ -246,3 +247,70 @@ def test_import_without_contextforge_names_the_extra(monkeypatch):
     monkeypatch.delitem(sys.modules, MODULE, raising=False)
     with pytest.raises(ImportError, match="'contextforge' extra"):
         importlib.import_module(MODULE)
+
+
+@pytest.fixture
+def service_url():
+    plan = Plan.from_dict(plan_dict())
+    service, approver, _ = make_service(utc_now, plan)
+    server = serve(service)
+    url = f"http://127.0.0.1:{server.port}"
+    token = approve(plan, "approver@example.com", approver, utc_now())
+    lease = LeaseServiceClient(url).issue(token, "session-1", timedelta(minutes=15))
+    yield service, url, {"x-attested-lease": lease.lease_id, "x-attested-session": "session-1"}
+    server.shutdown()
+
+
+def remote_plugin(module, url):
+    return module.AttestedChangesPlugin(stub.PluginConfig(config={"lease_service_url": url}))
+
+
+def test_lease_service_mode_end_to_end(module, service_url):
+    service, url, headers = service_url
+    first, second = remote_plugin(module, url), remote_plugin(module, url)
+    assert first.lease_store is None
+    ctx = context()
+    assert pre(first, ctx, headers=headers).continue_processing
+    assert post(first, ctx, {"content": []}).continue_processing
+    # The other instance cannot replay the step.
+    replay = pre(second, context("req-2"), headers=headers)
+    assert replay.violation.code == "STEP_MISMATCH"
+    assert pre(second, context("req-3"), name="host.snapshot", headers=headers).continue_processing
+    assert [type(e) for e in service.events] == [AdmitEvent, CompleteEvent, AdmitEvent, AdmitEvent]
+    assert (service.events[1].request_id, service.events[1].outcome) == ("req-1", "returned")
+
+
+def test_lease_service_down_blocks(module):
+    plugin = remote_plugin(module, "http://127.0.0.1:1")
+    ctx = context()
+    result = pre(plugin, ctx)
+    assert not result.continue_processing
+    assert result.violation.code == "SERVICE_UNAVAILABLE"
+    assert post(plugin, ctx, {"content": []}).continue_processing
+
+
+REMOTE = {"lease_service_url": "http://127.0.0.1:1"}
+
+
+@pytest.mark.parametrize(
+    "config, pattern",
+    [
+        ({**GOOD, **REMOTE}, "not both"),
+        ({}, "set exactly one"),
+        ({"lease_service_url": "ftp://example.com"}, "http or https"),
+        ({"lease_service_url": ""}, "non-empty string"),
+        ({**REMOTE, "extra": 1}, "unexpected: 'extra'"),
+    ],
+)
+def test_bad_lease_service_configuration_degrades(module, tmp_path, config, pattern):
+    config = {k: str(tmp_path) if v == "{dir}" else v for k, v in config.items()}
+    plugin = module.AttestedChangesPlugin(stub.PluginConfig(config=config))
+    result = pre(plugin, context())
+    assert result.violation.code == "PLUGIN_MISCONFIGURED"
+    assert re.search(pattern, result.violation.description)
+
+
+def test_bad_mode_degrades_a_lease_service_plugin(module):
+    config = stub.PluginConfig(config=REMOTE, mode="audit")
+    result = pre(module.AttestedChangesPlugin(config), context())
+    assert result.violation.code == "PLUGIN_MISCONFIGURED"

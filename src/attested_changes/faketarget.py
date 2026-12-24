@@ -4,7 +4,7 @@ import copy
 from dataclasses import replace
 from typing import Any
 
-from .enforcer import CallContext, Enforcer
+from .enforcer import Admitter, CallContext
 from .gate import Decision
 
 
@@ -62,9 +62,9 @@ class FakeTarget:
 
 
 class GatedTarget:
-    """A ``FakeTarget`` reachable only through an ``Enforcer``."""
+    """A ``FakeTarget`` reachable only through an ``Admitter``."""
 
-    def __init__(self, target: FakeTarget, enforcer: Enforcer) -> None:
+    def __init__(self, target: FakeTarget, enforcer: Admitter) -> None:
         self.target = target
         self.enforcer = enforcer
 
@@ -82,7 +82,7 @@ class GatedTarget:
         try:
             result = self.target.call(ctx.tool, copy.deepcopy(ctx.args))
         except Exception as exc:
-            self.enforcer.complete(ctx, exc)
+            self.enforcer.complete(ctx, decision, exc)
             raise
-        self.enforcer.complete(ctx, result)
+        self.enforcer.complete(ctx, decision, result)
         return result

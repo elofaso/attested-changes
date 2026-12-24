@@ -2,9 +2,10 @@
 
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import UTC, datetime
 from enum import StrEnum
+from typing import Any
 
 from .canonical import canonical_json, sha256_hex
 from .hashing import call_digest, plan_hash, step_digest
@@ -22,6 +23,7 @@ class RefusalCode(StrEnum):
     PLAN_COMPLETE = "PLAN_COMPLETE"
     GATE_SEALED = "GATE_SEALED"
     PLUGIN_MISCONFIGURED = "PLUGIN_MISCONFIGURED"
+    SERVICE_UNAVAILABLE = "SERVICE_UNAVAILABLE"
 
 
 class GateError(ValueError):
@@ -30,6 +32,10 @@ class GateError(ValueError):
     def __init__(self, message: str, code: RefusalCode = RefusalCode.LEASE_PLAN_MISMATCH) -> None:
         super().__init__(message)
         self.code = code
+
+
+class DecisionError(ValueError):
+    """A serialized decision is malformed; the message names the offending field."""
 
 
 @dataclass(frozen=True)
@@ -48,6 +54,40 @@ class Decision:
     expected_digest: str | None
     observed_digest: str
     message: str
+
+    def to_dict(self) -> dict:
+        d = {f.name: getattr(self, f.name) for f in fields(self)}
+        d["code"] = None if self.code is None else self.code.value
+        return d
+
+    @classmethod
+    def from_dict(cls, d: Any) -> "Decision":
+        """Refuse unknown or missing keys, wrong types and a contradiction.
+
+        An allow carries no code and a refusal always carries one, so a damaged
+        reply cannot be read as an allow.
+        """
+        if type(d) is not dict:
+            raise DecisionError("decision: must be an object")
+        names = tuple(f.name for f in fields(cls))
+        if sorted(d) != sorted(names):
+            raise DecisionError(f"decision: must hold exactly the keys {', '.join(names)}")
+        if type(d["allowed"]) is not bool:
+            raise DecisionError("allowed: must be a boolean")
+        for name in ("observed_digest", "message"):
+            if type(d[name]) is not str:
+                raise DecisionError(f"{name}: must be a string")
+        for name, kind in (("step_index", int), ("step_id", str), ("expected_digest", str)):
+            if d[name] is not None and type(d[name]) is not kind:
+                raise DecisionError(f"{name}: must be null or {kind.__name__}")
+        code = d["code"]
+        if code is not None:
+            if type(code) is not str or code not in RefusalCode:
+                raise DecisionError("code: unknown refusal code")
+            code = RefusalCode(code)
+        if d["allowed"] != (code is None):
+            raise DecisionError("code: must be null exactly when allowed is true")
+        return cls(**{**d, "code": code})
 
 
 def utc_now() -> datetime:

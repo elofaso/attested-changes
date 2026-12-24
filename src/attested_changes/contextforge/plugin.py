@@ -1,11 +1,21 @@
-"""ContextForge plugin: marshals tool hooks into ``Enforcer`` calls. No policy here.
+"""ContextForge plugin: marshals tool hooks into ``Admitter`` calls. No policy here.
 
 Built from docs/contextforge-notes.md.
 
 The plugin must run with ``mode: sequential`` and ``on_error: fail``, with a
-config of exactly ``{"plans_dir": ...}`` naming a directory whose plan files all
-load. The constructor checks all of this, and one of two things happens if any
-of it is wrong:
+config of exactly one of two keys:
+
+* ``{"lease_service_url": ...}``: the deployment shape (I1). Each call is put to
+  the lease service, which holds the one cursor per lease. If the service cannot
+  be reached the call is refused with ``SERVICE_UNAVAILABLE``. The constructor
+  checks the URL's form only, not that anything answers. The hop has no
+  authentication (docs/m3-notes.md).
+* ``{"plans_dir": ...}``: a directory whose plan files all load. The cursor is in
+  this process, so this mode is for tests and single-worker demos. Its lease
+  store starts empty and only code holding this object can fill it.
+
+The constructor checks all of this, and one of two things happens if any of it is
+wrong:
 
 * ``PLUGINS_FAIL_ON_PLUGIN_ERROR=true``: the constructor raises ``ValueError``
   listing every problem, so cpex fails to initialize and the gateway refuses to
@@ -22,7 +32,7 @@ Gaps this code cannot close:
   the call. Nor can it when plugins are turned off in the gateway.
 * Per-tool mode overrides make the gateway build another plugin manager, which
   runs these checks again. An override to one of the modes above has the same
-  gap, and each manager holds its own gate state.
+  gap, and in ``plans_dir`` mode each manager holds its own gate state.
 
 Other things the gateway has to be configured for, none of which this code can
 check:
@@ -31,11 +41,9 @@ check:
   two ``x-attested-*`` headers arrive only with ``ENABLE_HEADER_PASSTHROUGH=true``
   and both names on the passthrough allowlist; otherwise every call is refused
   with ``NO_LEASE``.
-* The lease store is in memory and starts empty. Only code holding this object
-  can fill it, so under a real gateway every call is refused until M3 replaces
-  it with the lease service.
 """
 
+import asyncio
 import logging
 from collections.abc import Mapping
 from typing import Any
@@ -57,14 +65,24 @@ except ImportError as exc:
         "pip install 'attested-changes[contextforge]'"
     ) from exc
 
-from ..enforcer import CallContext, Enforcer, InMemoryLeaseStore, PlanRegistry
+from ..enforcer import (
+    Admitter,
+    CallContext,
+    Enforcer,
+    InMemoryLeaseStore,
+    PlanRegistry,
+    RemoteAdmitter,
+)
 from ..gate import RefusalCode
+from ..leaseservice_http import LeaseServiceClient
 
 _LOG = logging.getLogger(__name__)
 
 LEASE_HEADER = "x-attested-lease"
 SESSION_HEADER = "x-attested-session"
 _STATE_KEY = "attested_changes.call"
+_DECISION_KEY = "attested_changes.decision"
+_SOURCE_KEYS = ("plans_dir", "lease_service_url")
 _MODE_PROBLEMS = {
     "audit": "the framework ignores a refusal",
     "transform": "the framework ignores a refusal (legacy 'permissive' maps to this)",
@@ -104,28 +122,39 @@ def _blocking_problems(config: PluginConfig) -> list[str]:
     return problems
 
 
-def _config_problems(settings: Any, registry: PlanRegistry) -> list[str]:
-    """Check the plugin's own config and load its plans into ``registry``."""
+def _config_problems(
+    settings: Any, registry: PlanRegistry
+) -> tuple[list[str], LeaseServiceClient | None]:
+    """Check the plugin's own config; load its plans, or build the service client."""
+    either = "'plans_dir' or 'lease_service_url'"
     if not isinstance(settings, Mapping):
-        return [f"plugin config must be a mapping holding 'plans_dir', not {settings!r}"]
-    problems = []
-    extra = sorted(repr(key) for key in settings if key != "plans_dir")
+        return [f"plugin config must be a mapping holding {either}, not {settings!r}"], None
+    problems, client = [], None
+    extra = sorted(repr(key) for key in settings if key not in _SOURCE_KEYS)
     if extra:
         problems.append(
-            "plugin config must hold exactly one key, 'plans_dir'; "
-            f"unexpected: {', '.join(extra)}"
+            f"plugin config must hold exactly one key, {either}; unexpected: {', '.join(extra)}"
         )
-    plans_dir = settings.get("plans_dir")
-    if "plans_dir" not in settings:
-        problems.append("plugin config has no 'plans_dir'")
-    elif not isinstance(plans_dir, str) or not plans_dir:
-        problems.append(f"plans_dir must be a non-empty string, not {plans_dir!r}")
-    else:
+    present = [key for key in _SOURCE_KEYS if key in settings]
+    if not present:
+        problems.append(f"plugin config has no {either}: set exactly one")
+    elif len(present) == 2:
+        problems.append(f"plugin config must hold exactly one key, {either}, not both")
+    for key in present:
+        value = settings.get(key)
+        if not isinstance(value, str) or not value:
+            problems.append(f"{key} must be a non-empty string, not {value!r}")
+            continue
         try:
-            registry.load_dir(plans_dir)
-        except Exception as exc:  # any failure to load is a reason to refuse
-            problems.append(f"cannot load plans from {plans_dir!r}: {exc}")
-    return problems
+            if key == "plans_dir":
+                registry.load_dir(value)
+            else:
+                client = LeaseServiceClient(value)
+        except Exception as exc:  # any failure here is a reason to refuse
+            # A rejected URL is not echoed: it may carry a password.
+            what = f"load plans from {value!r}" if key == "plans_dir" else "use lease_service_url"
+            problems.append(f"cannot {what}: {exc}")
+    return problems, client
 
 
 def _fail_on_plugin_error() -> bool:
@@ -159,7 +188,8 @@ class AttestedChangesPlugin(Plugin):
         super().__init__(config)
         registry = PlanRegistry()
         problems = _blocking_problems(config)
-        problems += _config_problems(config.config or {}, registry)
+        found, client = _config_problems(config.config or {}, registry)
+        problems += found
         self._misconfigured: str | None = None
         if problems:
             reasons = "; ".join(problems)
@@ -167,13 +197,25 @@ class AttestedChangesPlugin(Plugin):
                 raise ValueError(reasons)
             self._misconfigured = f"plugin is misconfigured: {reasons}"
             _LOG.error("refusing every tool call, %s", self._misconfigured)
-        self.lease_store = InMemoryLeaseStore()  # replaced by the lease service in M3
-        self.enforcer = Enforcer(registry, self.lease_store)
+        self.enforcer: Admitter
+        self.lease_store: InMemoryLeaseStore | None = None
+        self._remote = client is not None and not problems
+        if self._remote:
+            self.enforcer = RemoteAdmitter(client)
+        else:  # plans_dir mode, or degraded: only ``refuse`` is then used
+            self.lease_store = InMemoryLeaseStore()
+            self.enforcer = Enforcer(registry, self.lease_store)
+
+    async def _run(self, function: Any, *args: Any) -> Any:
+        """Keep the service's network round trip off the gateway's event loop."""
+        if self._remote:
+            return await asyncio.to_thread(function, *args)
+        return function(*args)
 
     async def tool_pre_invoke(
         self, payload: ToolPreInvokePayload, context: PluginContext
     ) -> ToolPreInvokeResult:
-        """Block whatever ``Enforcer.admit`` refuses; change nothing otherwise.
+        """Block whatever the admitter refuses; change nothing otherwise.
 
         A degraded plugin blocks every call with ``PLUGIN_MISCONFIGURED``.
         """
@@ -189,7 +231,7 @@ class AttestedChangesPlugin(Plugin):
         except Exception:  # unreadable call: present it as one without a lease
             call = CallContext("", None, payload.name, {}, request_id)
         if self._misconfigured is None:
-            decision = self.enforcer.admit(call)
+            decision = await self._run(self.enforcer.admit, call)
         else:
             decision = self.enforcer.refuse(
                 call, RefusalCode.PLUGIN_MISCONFIGURED, self._misconfigured
@@ -197,6 +239,7 @@ class AttestedChangesPlugin(Plugin):
         if decision.allowed:
             # The post payload has neither arguments nor headers; keep them here.
             context.state[_STATE_KEY] = call
+            context.state[_DECISION_KEY] = decision
             return ToolPreInvokeResult()
         return ToolPreInvokeResult(
             continue_processing=False,
@@ -215,5 +258,6 @@ class AttestedChangesPlugin(Plugin):
         call = context.state.get(_STATE_KEY) or CallContext(
             "", None, payload.name, {}, context.global_context.request_id
         )
-        self.enforcer.complete(call, payload.result)
+        decision = context.state.get(_DECISION_KEY)
+        await self._run(self.enforcer.complete, call, decision, payload.result)
         return ToolPostInvokeResult()

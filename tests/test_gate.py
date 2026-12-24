@@ -1,9 +1,12 @@
+import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 
 import pytest
 
 from attested_changes import (
+    Decision,
+    DecisionError,
     ExecutionGate,
     GateError,
     RefusalCode,
@@ -175,3 +178,30 @@ def test_admit_without_lease_never_allows(args):
     assert not decision.allowed
     assert decision.code is RefusalCode.NO_LEASE
     assert decision.step_index is None
+
+
+@pytest.mark.parametrize("tool", ["host.stop", "host.delete"])
+def test_decision_round_trip(gate, tool):
+    for decision in (
+        gate.admit(tool, {"host": "a.example.com"}, "session-1"),
+        admit_without_lease(tool, {}),
+    ):
+        assert Decision.from_dict(json.loads(json.dumps(decision.to_dict()))) == decision
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"allowed": "true"},
+        {"allowed": 1},
+        {"allowed": True},
+        {"code": None},
+        {"code": "NOPE"},
+        {"step_index": True},
+        {"message": None},
+        {"extra": 1},
+    ],
+)
+def test_decision_from_dict_refuses(change):
+    with pytest.raises(DecisionError):
+        Decision.from_dict({**admit_without_lease("t", {}).to_dict(), **change})

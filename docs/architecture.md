@@ -33,11 +33,14 @@ Every control above is enforced by code in the gateway, lease service or verifie
   - A1 (2026-12-24, after M2): the adapter fails closed in every reachable configuration. At construction it validates mode (`sequential` only), `on_error` (`fail` only) and the plan files. On any problem it reads cpex's `fail_on_plugin_error`: true, raise so the gateway refuses to start; false or unreadable, construct in a degraded state that refuses every call with `PLUGIN_MISCONFIGURED`, recorded in the enforcer's events. Reason: cpex skips a plugin whose constructor raises unless that setting is true, so a plain raise would remove the gate. Remaining gaps, to be listed in the control map: `audit`, `transform` and `fire_and_forget` with the setting false (the framework ignores blocks), `disabled` mode (never constructed), per-tool mode overrides (re-run this logic per rebuild).
 - B: AWS first (lease becomes a real STS credential boundary); Kubernetes a candidate second target.
 - C: Pluggable ticket adapter, file-backed fake first, Jira Cloud second.
-- D: Ed25519 signatures on approvals and leases; gateway verifies offline.
+- D: Ed25519 signatures on approvals and leases. (Original wording said the gateway verifies offline; under I1 the lease service verifies the approval and the gateway asks the service per call. Offline verification of the lease token by the gateway is an open item in docs/m3-notes.md.)
 - E: Hash-chained JSONL evidence log.
 - F: JMESPath selects the value, small typed predicate set (equals, contains, count, absent) judges it.
 - G: Python throughout.
 - H: Apache-2.0 (patent grant; matches ContextForge), public from the start.
+
+- I1 (2026-12-24, M3): the step cursor lives in the lease service, not in the gateway plugin. The plugin asks the service to admit each call; the service holds one gate per lease and consumes steps there. Reason: single consumption is a shared-state property, and ContextForge builds one plugin instance per plugin manager (per worker, per per-tool binding), so a cursor in the plugin can admit an executed step again. One place also gives the verifier and the evidence log a single source of "what was admitted".
+- I2 (2026-12-24, M3): scoped AWS credentials are minted behind an STS interface. Unit tests run against a fake STS; one integration test against real STS runs only when a sandbox role is set in the environment and is never part of the default run. Reason: the logic worth testing (scope from the plan, session policy, expiry tied to the lease) is pure code; the real call shape is proven once, from the owner's own sandbox account.
 
 ## Open choices (original list, kept for the record)
 - **A. Base gateway.** (1) IBM ContextForge plugin (`tool_pre_invoke`/`tool_post_invoke`; Python; large app; post payload lacks arguments, carry them from pre). (2) agentgateway ExtMCP gRPC sidecar (Rust core, Python/Go sidecar; response hook skipped on upstream error, so verification must trigger from the gate's own state, not the hook). (3) A thin standalone proxy of our own, gateway-agnostic, smaller surface, less credibility by association.

@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 import pytest
 
 from attested_changes import (
@@ -9,9 +11,12 @@ from attested_changes import (
     Plan,
     PlanRegistry,
     RefusalCode,
+    RemoteAdmitter,
+    approve,
 )
 from attested_changes.faketarget import FakeTarget, GatedTarget
-from conftest import make_lease
+from attested_changes.leaseservice_http import LeaseServiceClient, serve
+from conftest import make_lease, make_service, scope_dict
 
 GROUP = "sg-0000demo"
 OTHER = "sg-0001demo"
@@ -108,3 +113,58 @@ def test_read_tools():
     target = FakeTarget(tags={GROUP: {"a": "b"}})
     assert target.call("list_tags", {"resource_id": GROUP}) == {"a": "b"}
     assert target.call("list_tags", {"resource_id": OTHER}) == {}
+
+
+def test_approve_issue_and_gated_execution(clock):
+    plan = Plan.from_dict(
+        {
+            "ticket": "CHG-0001",
+            "steps": [
+                {"id": f"step-{i}", "tool": tool, "args": args}
+                for i, (tool, args) in enumerate(STEPS, 1)
+            ],
+            "credentials": [
+                scope_dict(
+                    actions=[
+                        "ec2:AuthorizeSecurityGroupIngress",
+                        "ec2:CreateTags",
+                        "ec2:RevokeSecurityGroupIngress",
+                    ]
+                )
+            ],
+        }
+    )
+    service, approver, sts = make_service(clock, plan)
+    server = serve(service)
+    try:
+        client = LeaseServiceClient(f"http://127.0.0.1:{server.port}")
+        token = approve(plan, "approver@example.com", approver, clock())
+        lease = client.issue(token, "session-1", timedelta(minutes=20))
+        gated = GatedTarget(
+            FakeTarget({GROUP: {"rules": []}, OTHER: {"rules": []}}), RemoteAdmitter(client)
+        )
+
+        def run(index):
+            tool, args = STEPS[index]
+            return gated.call(
+                CallContext("session-1", lease.lease_id, tool, args, f"req-{index}")
+            )
+
+        assert run(0) == {}
+        assert run(1) == {}
+        credentials = lease.credentials["tagger"]
+        assert credentials.expiration == lease.expires_at == clock() + timedelta(minutes=20)
+        assert [call[3] for call in sts.calls] == [1200]
+        clock.advance(minutes=20)
+        assert clock() >= credentials.expiration
+        assert run(2).code is RefusalCode.LEASE_EXPIRED
+        assert gated.target.security_groups[GROUP] == {"rules": [RULE]}
+        assert [type(e).__name__ for e in service.events] == [
+            "AdmitEvent",
+            "CompleteEvent",
+            "AdmitEvent",
+            "CompleteEvent",
+            "AdmitEvent",
+        ]
+    finally:
+        server.shutdown()

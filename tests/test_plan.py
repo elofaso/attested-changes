@@ -2,8 +2,8 @@ import math
 
 import pytest
 
-from attested_changes import Check, Plan, PlanError, Predicate, Step
-from conftest import plan_dict
+from attested_changes import Check, CredentialScope, Plan, PlanError, Predicate, Step
+from conftest import plan_dict, scope_dict, scoped_plan_dict
 
 
 def test_round_trip(plan):
@@ -120,3 +120,59 @@ def test_direct_construction_is_validated():
         Check("a", "t", {}, "x", {"op": "absent"})
     with pytest.raises(PlanError):
         Predicate("count", 1.0)
+
+
+def test_credentials_round_trip():
+    plan = Plan.from_dict(scoped_plan_dict())
+    assert Plan.from_dict(plan.to_dict()) == plan
+    assert plan.credentials[0] == CredentialScope.from_dict(scope_dict())
+    assert plan.credentials[0].actions == ("ec2:CreateTags", "ec2:Describe*")
+
+
+@pytest.mark.parametrize("action", ["s3:GetObject", "s3:Get*", "s3:*", "resource-groups:List"])
+def test_good_actions(action):
+    CredentialScope.from_dict(scope_dict(actions=[action]))
+
+
+SCOPE_CASES = {
+    "empty id": ({"id": ""}, "id"),
+    "id type": ({"id": 1}, "id"),
+    "other provider": ({"provider": "gcp"}, "provider"),
+    "empty role": ({"role_arn": ""}, "role_arn"),
+    "no actions": ({"actions": []}, "actions"),
+    "actions type": ({"actions": "s3:GetObject"}, "actions"),
+    "action type": ({"actions": [1]}, "actions"),
+    "no colon": ({"actions": ["GetObject"]}, "actions"),
+    "two colons": ({"actions": ["s3:a:b"]}, "actions"),
+    "space": ({"actions": ["s3:Get Object"]}, "actions"),
+    "lone star": ({"actions": ["*"]}, "actions"),
+    "service star": ({"actions": ["*:GetObject"]}, "actions"),
+    "leading star": ({"actions": ["s3:*Object"]}, "actions"),
+    "double star": ({"actions": ["s3:Get**"]}, "actions"),
+    "trailing newline": ({"actions": ["s3:GetObject\n"]}, "actions"),
+    "no resources": ({"resources": []}, "resources"),
+    "not an arn": ({"resources": ["sg-0000demo"]}, "resources"),
+    "empty resource": ({"resources": [""]}, "resources"),
+    "unknown key": ({"extra": 1}, "extra"),
+}
+
+
+@pytest.mark.parametrize("case", SCOPE_CASES)
+def test_bad_credential_scope(case):
+    overrides, field = SCOPE_CASES[case]
+    with pytest.raises(PlanError, match=field):
+        Plan.from_dict({**plan_dict(), "credentials": [scope_dict(**overrides)]})
+
+
+@pytest.mark.parametrize(
+    "value, match",
+    [
+        (None, "credentials"),
+        ([1], r"credentials\[0\]"),
+        ([{"id": "a"}], "missing"),
+        ([scope_dict(), scope_dict()], "duplicate"),
+    ],
+)
+def test_bad_credentials_list(value, match):
+    with pytest.raises(PlanError, match=match):
+        Plan.from_dict({**plan_dict(), "credentials": value})

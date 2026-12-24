@@ -1,17 +1,19 @@
 """Gateway-independent enforcement: finds the gate for a call and records what happened.
 
-State (gate cursors and events) lives in this process only. A restart, or a
-second process sharing the same leases, starts every plan from its first step
-again; this module does not refuse that.
+There are two admitters. ``Enforcer`` keeps gate cursors and events in this process:
+a restart, or a second process sharing the same leases, starts every plan from
+its first step again, and this module does not refuse that. ``RemoteAdmitter``
+holds no cursor; it asks the lease service, which holds one per lease (I1).
 """
 
 import json
+import logging
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from .gate import (
     Decision,
@@ -24,6 +26,13 @@ from .gate import (
 from .hashing import plan_hash
 from .lease import Lease
 from .plan import Plan, PlanError
+
+if TYPE_CHECKING:
+    from .leaseservice_http import LeaseServiceClient
+
+_LOG = logging.getLogger(__name__)
+# Marks the older ``complete(ctx, result)`` form.
+_OMITTED: Any = object()
 
 
 def _unique_keys(pairs: list[tuple[str, Any]]) -> dict:
@@ -143,6 +152,31 @@ class _Entry:
     lock: threading.Lock
 
 
+def outcome_of(result: Any) -> str:
+    """``error`` for an exception or a result marked ``isError``, else ``returned``."""
+    failed = isinstance(result, BaseException) or (
+        isinstance(result, Mapping) and bool(result.get("isError"))
+    )
+    return "error" if failed else "returned"
+
+
+class Admitter(Protocol):
+    """What a gateway adapter needs: decide a call, then record that it came back.
+
+    ``complete`` takes the ``Decision`` that admitted the call (None if there was
+    none) and the call's result or the exception it raised.
+    """
+
+    def admit(self, ctx: CallContext) -> Decision: ...
+
+    def complete(self, ctx: CallContext, decision: Decision | None, outcome: Any) -> None: ...
+
+    def refuse(self, ctx: CallContext, code: RefusalCode, message: str) -> Decision: ...
+
+    @property
+    def events(self) -> tuple[AdmitEvent | CompleteEvent, ...]: ...
+
+
 def _refuse(ctx: CallContext, code: RefusalCode, message: str) -> Decision:
     """A refusal made before any gate could judge the call."""
     return replace(admit_without_lease(ctx.tool, ctx.args), code=code, message=message)
@@ -210,16 +244,17 @@ class Enforcer:
         """Refuse a call for a reason of the caller's own, and record the refusal."""
         return self._record(ctx, _refuse(ctx, code, message))
 
-    def complete(self, ctx: CallContext, result: Any) -> None:
+    def complete(
+        self, ctx: CallContext, decision: Decision | None, outcome: Any = _OMITTED
+    ) -> None:
         """Record that a call came back. Checks nothing and refuses nothing (M4 verifies).
 
-        The outcome is ``error`` for an exception or a result marked ``isError``.
+        The recorded outcome is ``error`` for an exception or a result marked
+        ``isError``. ``complete(ctx, result)`` is also accepted; the decision is
+        not used here.
         """
-        failed = isinstance(result, BaseException) or (
-            isinstance(result, Mapping) and bool(result.get("isError"))
-        )
-        outcome = "error" if failed else "returned"
-        self._append(CompleteEvent(self._now(), ctx.request_id, ctx.tool, outcome))
+        result = decision if outcome is _OMITTED else outcome
+        self._append(CompleteEvent(self._now(), ctx.request_id, ctx.tool, outcome_of(result)))
 
     @property
     def events(self) -> tuple[AdmitEvent | CompleteEvent, ...]:
@@ -228,6 +263,87 @@ class Enforcer:
 
     def _now(self) -> datetime:
         """A broken clock must not lose the event."""
+        try:
+            return self._clock()
+        except Exception:
+            return utc_now()
+
+    def _record(self, ctx: CallContext, decision: Decision) -> Decision:
+        self._append(
+            AdmitEvent(
+                self._now(), ctx.request_id, ctx.tool, ctx.lease_id, ctx.session_id, decision
+            )
+        )
+        return decision
+
+    def _append(self, event: AdmitEvent | CompleteEvent) -> None:
+        with self._events_lock:
+            self._events.append(event)
+
+
+class RemoteAdmitter:
+    """Forwards ``admit`` and ``complete`` to the lease service, which holds the cursor.
+
+    Fails closed: if the client raises for any reason, the call is refused with
+    ``SERVICE_UNAVAILABLE``. A request that timed out may still have reached the
+    service and consumed a step; nothing here retries it.
+
+    ``events`` is only what passed through this object. The service's events are
+    the record of what was admitted.
+    """
+
+    def __init__(
+        self, client: "LeaseServiceClient", clock: Callable[[], datetime] = utc_now
+    ) -> None:
+        self._client = client
+        self._clock = clock
+        self._events: list[AdmitEvent | CompleteEvent] = []
+        self._events_lock = threading.Lock()
+
+    def admit(self, ctx: CallContext) -> Decision:
+        """Return the service's decision. A call with no lease is refused here."""
+        try:
+            if not ctx.lease_id:
+                return self._record(ctx, admit_without_lease(ctx.tool, ctx.args))
+            decision = self._client.admit(
+                ctx.lease_id, ctx.session_id, ctx.tool, ctx.args, ctx.request_id
+            )
+            if type(decision) is not Decision or type(decision.allowed) is not bool:
+                raise TypeError("the client did not return a Decision")
+        except Exception as exc:  # fail closed
+            message = f"lease service unavailable: {type(exc).__name__}: {exc}"
+            decision = _refuse(ctx, RefusalCode.SERVICE_UNAVAILABLE, message)
+        return self._record(ctx, decision)
+
+    def refuse(self, ctx: CallContext, code: RefusalCode, message: str) -> Decision:
+        """Refuse locally; the service is not told."""
+        return self._record(ctx, _refuse(ctx, code, message))
+
+    def complete(self, ctx: CallContext, decision: Decision | None, outcome: Any) -> None:
+        """Report an admitted call's outcome. Only ``returned`` or ``error`` is sent.
+
+        Never raises: a failure to report is logged and the service's record then
+        lacks the completion.
+        """
+        word = outcome_of(outcome)
+        self._append(CompleteEvent(self._now(), ctx.request_id, ctx.tool, word))
+        if decision is None or not decision.allowed or not ctx.lease_id:
+            return
+        try:
+            self._client.complete(ctx.lease_id, decision, word)
+        except Exception as exc:
+            _LOG.warning(
+                "completion of request %r not recorded by the lease service: %s",
+                ctx.request_id,
+                type(exc).__name__,
+            )
+
+    @property
+    def events(self) -> tuple[AdmitEvent | CompleteEvent, ...]:
+        with self._events_lock:
+            return tuple(self._events)
+
+    def _now(self) -> datetime:
         try:
             return self._clock()
         except Exception:

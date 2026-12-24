@@ -7,7 +7,12 @@ from .plan import Plan, Step
 
 
 def plan_hash(plan: Plan) -> str:
-    """Digest of the whole plan, including checks and description."""
+    """Digest of the whole plan: steps, checks, description and credential scopes.
+
+    An empty ``credentials`` is left out of the canonical form, so a plan that
+    declares none hashes as it did before the field existed. A plan that declares
+    scopes hashes differently, so an approval of the hash covers them.
+    """
     return sha256_hex(canonical_json(plan.to_dict()))
 
 

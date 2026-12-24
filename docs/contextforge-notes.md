@@ -94,6 +94,8 @@ plugins:
 
 Also set `PLUGINS_FAIL_ON_PLUGIN_ERROR=true` (see below).
 
+Since M3 the config holds either `plans_dir` (in-process cursor, tests and single-worker demos) or `lease_service_url` (the deployment shape, decision I1), not both. The gaps of the lease service and its HTTP hop are in [m3-notes.md](m3-notes.md).
+
 Leave `conditions` empty: a plugin whose conditions do not match is skipped [cpex-manager].
 
 Attribute and enum names: `PluginConfig.mode` is a `PluginMode` `StrEnum` (`sequential`, `transform`, `audit`, `concurrent`, `fire_and_forget`, `disabled`; default `sequential`) and `PluginConfig.on_error` is an `OnError` `StrEnum` (`fail`, `ignore`, `disable`; default `fail`). A `mode="before"` validator rewrites `enforce` to `sequential`, `permissive` to `transform`, and `enforce_ignore_error` to `sequential` with `on_error: ignore`, so a plugin never sees the legacy names [cpex-models]. The adapter treats anything but `sequential` + `fail` as a misconfiguration (see below); a `disabled` plugin is not constructed [cpex-manager].

@@ -9,6 +9,7 @@ dependencies = []
 
 [project.optional-dependencies]
 dev = ["pytest"]
+contextforge = ["cpex"]
 
 [build-system]
 requires = ["hatchling"]

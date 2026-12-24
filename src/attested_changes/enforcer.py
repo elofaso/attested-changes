@@ -1,0 +1,239 @@
+"""Gateway-independent enforcement: finds the gate for a call and records what happened.
+
+State (gate cursors and events) lives in this process only. A restart, or a
+second process sharing the same leases, starts every plan from its first step
+again; this module does not refuse that.
+"""
+
+import json
+import threading
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Protocol
+
+from .gate import (
+    Decision,
+    ExecutionGate,
+    GateError,
+    RefusalCode,
+    admit_without_lease,
+    utc_now,
+)
+from .hashing import plan_hash
+from .lease import Lease
+from .plan import Plan, PlanError
+
+
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict:
+    """Refuse a JSON object with a repeated key, which would silently keep the last."""
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise PlanError("duplicate key in JSON object")
+    return result
+
+
+class PlanRegistry:
+    """Plans keyed by ``plan_hash``."""
+
+    def __init__(self) -> None:
+        self._plans: dict[str, Plan] = {}
+
+    def add(self, plan: Plan) -> str:
+        """Store a private copy of ``plan`` and return its hash."""
+        snapshot = Plan.from_dict(plan.to_dict())
+        digest = plan_hash(snapshot)
+        self._plans[digest] = snapshot
+        return digest
+
+    def get(self, plan_hash: str) -> Plan | None:
+        return self._plans.get(plan_hash)
+
+    def load_dir(self, path: str | Path) -> None:
+        """Load every ``*.json`` plan file in ``path``, all or none.
+
+        Refuses a path that is not a directory (``NotADirectoryError``), and a
+        file that is not valid JSON, repeats a key, fails plan validation or
+        declares a ``plan_hash`` other than the computed one (``PlanError``
+        naming the file).
+        """
+        directory = Path(path)
+        if not directory.is_dir():
+            raise NotADirectoryError(f"plans directory not found: {directory}")
+        plans = []
+        for file in sorted(directory.glob("*.json")):
+            try:
+                data = json.loads(file.read_bytes(), object_pairs_hook=_unique_keys)
+                declared = None
+                if type(data) is dict and "plan_hash" in data:
+                    declared = data.pop("plan_hash")
+                    if type(declared) is not str:
+                        raise PlanError("plan_hash: must be a string")
+                plan = Plan.from_dict(data)
+                if declared is not None and declared != plan_hash(plan):
+                    raise PlanError("plan_hash: does not match the plan in this file")
+            except (ValueError, RecursionError) as exc:
+                raise PlanError(f"{file.name}: {exc}") from exc
+            plans.append(plan)
+        for plan in plans:
+            self.add(plan)
+
+
+class LeaseStore(Protocol):
+    """Looks up leases that a caller has already verified (signing is M3)."""
+
+    def get(self, lease_id: str) -> Lease | None: ...
+
+
+class InMemoryLeaseStore:
+    """A ``LeaseStore`` held in a dict."""
+
+    def __init__(self) -> None:
+        self._leases: dict[str, Lease] = {}
+
+    def put(self, lease: Lease) -> None:
+        self._leases[lease.lease_id] = lease
+
+    def get(self, lease_id: str) -> Lease | None:
+        return self._leases.get(lease_id)
+
+
+@dataclass(frozen=True)
+class CallContext:
+    """One tool call as presented: who claims to make it, under which lease."""
+
+    session_id: str
+    lease_id: str | None
+    tool: str
+    args: dict
+    request_id: str
+
+
+@dataclass(frozen=True)
+class AdmitEvent:
+    """A pre-invoke decision."""
+
+    time: datetime
+    request_id: str
+    tool: str
+    lease_id: str | None
+    session_id: str
+    decision: Decision
+
+
+@dataclass(frozen=True)
+class CompleteEvent:
+    """A call came back: ``outcome`` is ``returned`` or ``error``. Not verification."""
+
+    time: datetime
+    request_id: str
+    tool: str
+    outcome: str
+
+
+@dataclass(frozen=True)
+class _Entry:
+    lease: Lease
+    gate: ExecutionGate
+    # Keeps events for one lease in the order the gate decided them.
+    lock: threading.Lock
+
+
+def _refuse(ctx: CallContext, code: RefusalCode, message: str) -> Decision:
+    """A refusal made before any gate could judge the call."""
+    return replace(admit_without_lease(ctx.tool, ctx.args), code=code, message=message)
+
+
+class Enforcer:
+    """Admits calls through one ``ExecutionGate`` per lease.
+
+    Anything that goes wrong while deciding is a refusal, never an allow.
+    """
+
+    def __init__(
+        self,
+        registry: PlanRegistry,
+        store: LeaseStore,
+        clock: Callable[[], datetime] = utc_now,
+    ) -> None:
+        self._registry = registry
+        self._store = store
+        self._clock = clock
+        self._entries: dict[str, _Entry] = {}
+        self._lock = threading.Lock()
+        self._events: list[AdmitEvent | CompleteEvent] = []
+        self._events_lock = threading.Lock()
+
+    def admit(self, ctx: CallContext) -> Decision:
+        """Decide one call and record the decision.
+
+        Refuses: no lease or an unknown one (``NO_LEASE``); a lease whose plan
+        is not registered or does not match it, or that changed in the store
+        after its gate was built (``LEASE_PLAN_MISMATCH``); and everything
+        ``ExecutionGate.admit`` refuses. An exception is refused with its type
+        in the message: ``LEASE_PLAN_MISMATCH`` while resolving the plan,
+        ``NO_LEASE`` otherwise.
+        """
+        code = RefusalCode.NO_LEASE
+        try:
+            if not ctx.lease_id:
+                return self._record(ctx, admit_without_lease(ctx.tool, ctx.args))
+            lease = self._store.get(ctx.lease_id)
+            if lease is None:
+                return self._record(ctx, _refuse(ctx, code, "unknown lease"))
+            code = RefusalCode.LEASE_PLAN_MISMATCH
+            with self._lock:
+                entry = self._entries.get(ctx.lease_id)
+                if entry is None:
+                    plan = self._registry.get(lease.plan_hash)
+                    if plan is None:
+                        return self._record(ctx, _refuse(ctx, code, "no plan registered for lease"))
+                    # The lease's session, not the caller's, is what the gate binds to.
+                    gate = ExecutionGate(plan, lease, lease.session_id, self._clock)
+                    entry = self._entries[ctx.lease_id] = _Entry(lease, gate, threading.Lock())
+            if lease != entry.lease:
+                # Never rebuild the gate: that would make executed steps available again.
+                return self._record(ctx, _refuse(ctx, code, "lease changed since first use"))
+            code = RefusalCode.NO_LEASE
+            with entry.lock:
+                return self._record(ctx, entry.gate.admit(ctx.tool, ctx.args, ctx.session_id))
+        except GateError as exc:
+            return self._record(ctx, _refuse(ctx, exc.code, f"GateError: {exc}"))
+        except Exception as exc:  # fail closed
+            return self._record(ctx, _refuse(ctx, code, f"{type(exc).__name__}: {exc}"))
+
+    def complete(self, ctx: CallContext, result: Any) -> None:
+        """Record that a call came back. Checks nothing and refuses nothing (M4 verifies).
+
+        The outcome is ``error`` for an exception or a result marked ``isError``.
+        """
+        failed = isinstance(result, BaseException) or (
+            isinstance(result, Mapping) and bool(result.get("isError"))
+        )
+        outcome = "error" if failed else "returned"
+        self._append(CompleteEvent(self._now(), ctx.request_id, ctx.tool, outcome))
+
+    @property
+    def events(self) -> tuple[AdmitEvent | CompleteEvent, ...]:
+        with self._events_lock:
+            return tuple(self._events)
+
+    def _now(self) -> datetime:
+        """A broken clock must not lose the event."""
+        try:
+            return self._clock()
+        except Exception:
+            return utc_now()
+
+    def _record(self, ctx: CallContext, decision: Decision) -> Decision:
+        self._append(
+            AdmitEvent(
+                self._now(), ctx.request_id, ctx.tool, ctx.lease_id, ctx.session_id, decision
+            )
+        )
+        return decision
+
+    def _append(self, event: AdmitEvent | CompleteEvent) -> None:
+        with self._events_lock:
+            self._events.append(event)

@@ -1,6 +1,15 @@
 """attested-changes: approval-bound, lease-gated agent changes with read-back verification."""
 
 from .canonical import canonical_json, sha256_hex
+from .enforcer import (
+    AdmitEvent,
+    CallContext,
+    CompleteEvent,
+    Enforcer,
+    InMemoryLeaseStore,
+    LeaseStore,
+    PlanRegistry,
+)
 from .gate import (
     Decision,
     ExecutionGate,
@@ -16,14 +25,21 @@ from .plan import Check, Plan, PlanError, Predicate, Step
 __version__ = "0.0.1"
 
 __all__ = [
+    "AdmitEvent",
+    "CallContext",
     "Check",
+    "CompleteEvent",
     "Decision",
+    "Enforcer",
     "ExecutionGate",
     "GateError",
+    "InMemoryLeaseStore",
     "Lease",
     "LeaseError",
+    "LeaseStore",
     "Plan",
     "PlanError",
+    "PlanRegistry",
     "Predicate",
     "RefusalCode",
     "Step",

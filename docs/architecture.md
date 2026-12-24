@@ -1,0 +1,55 @@
+# attested-changes: architecture (draft v0.1, 2026-12-24)
+
+Owner: Eric Lofaso. Clean-room project: generic identifiers only (`CHG-0001`, `example.com`, AWS documentation account `123456789012`); nothing copied from any employer repository, policy or site.
+
+## Purpose
+"Extends cryptographic pre-execution gating into a deterministic, closed-loop control plane: binding change-ticket context, scoped credential leases, and declared post-conditions to out-of-band read-back verification instead of relying on agent self-reports."
+
+Positioning: closes the gap between approval and verified outcome. Prior art cited openly: execution-bound authorization (arXiv 2612.00103), Microsoft Agent Governance Toolkit action digests (ADR 0030), GitOps reconciliation (Argo CD, Flux). Not claimed as first.
+
+## Flow
+1. **Plan.** Agent submits a plan: ordered steps, each a tool call with exact arguments, plus declared post-conditions (`# check` blocks: a read-only call and an `expect` predicate over its result). Plan is canonicalized and hashed (`plan_hash`).
+2. **Ticket binding.** Plan references a change record (`CHG-0001`). The layer reads the record's state from the ticket system; a plan for a record that isn't approved, or is outside its window, is refused.
+3. **Approval.** A human approves the plan hash, not the ticket. Approval record = `{plan_hash, ticket, approver, expires_at}`, signed.
+4. **Lease.** On approval, the layer issues a short-lived, single-plan lease: signed token carrying `plan_hash`, `ticket`, `session_id`, `expires_at`, and the credential scope the plan needs. Scoped credentials (e.g. STS role session limited to the plan's actions and resources) are minted per lease, never held by the agent beforehand.
+5. **Gated execution.** Gateway pre-invoke hook: refuse any tool call unless (a) a valid lease is presented, (b) the call's digest matches the next unexecuted step in the plan, (c) the lease hasn't expired. Each step consumed once. Out-of-order, altered or extra calls are refused and logged.
+6. **Read-back verification.** After the last step (or on failure/timeout), a separate verifier identity with read-only credentials runs each `# check`, evaluates `expect` in code, and records pass/fail with the raw evidence. The agent's own report is stored but never used for the verdict.
+7. **Evidence.** Append-only record per plan: plan, approval, lease, every refused and permitted call (digest, time), check outputs, verdict. Written back to the ticket as a comment/attachment and exported as JSON.
+
+## Components
+- **Plan schema + canonicalizer + hasher** (Python library; the core, gateway-independent).
+- **Gateway plugin** implementing pre-invoke (gate) and post-invoke (record). Base: see Option A.
+- **Approval + lease service**: signs approvals and leases; mints scoped credentials.
+- **Verifier**: separate process and identity; read-only adapters per target.
+- **Ticket adapter**: reads record state, writes evidence back.
+- **Test suite**: unit (hashing, gating), prompt-injection and tampering scenarios (altered args, replayed lease, expired lease, agent claiming success on a failed check, injected tool output telling the agent to skip verification), benign twins; CI runs deterministic half, paid agent runs optional.
+- **Control map** (one page): NIST AI RMF MANAGE 4.1, OWASP Agentic Top 10 (ASI01-03, ASI09), ISO 42001 clauses, each mapped to the component that enforces it and whether enforcement is code or instruction.
+
+## Design-goal line
+Every control above is enforced by code in the gateway, lease service or verifier; the agent's instructions carry nothing load-bearing. Accepted gap: actions not routed through the gateway are invisible to it, so the agent must hold no direct target credentials (scoped credentials exist only inside a lease).
+
+## Decisions (2026-12-24)
+- A: ContextForge plugin, thin, with gate/lease/verifier logic in a gateway-independent Python library.
+- B: AWS first (lease becomes a real STS credential boundary); Kubernetes a candidate second target.
+- C: Pluggable ticket adapter, file-backed fake first, Jira Cloud second.
+- D: Ed25519 signatures on approvals and leases; gateway verifies offline.
+- E: Hash-chained JSONL evidence log.
+- F: JMESPath selects the value, small typed predicate set (equals, contains, count, absent) judges it.
+- G: Python throughout.
+- H: Apache-2.0 (patent grant; matches ContextForge), public from the start.
+
+## Open choices (original list, kept for the record)
+- **A. Base gateway.** (1) IBM ContextForge plugin (`tool_pre_invoke`/`tool_post_invoke`; Python; large app; post payload lacks arguments, carry them from pre). (2) agentgateway ExtMCP gRPC sidecar (Rust core, Python/Go sidecar; response hook skipped on upstream error, so verification must trigger from the gate's own state, not the hook). (3) A thin standalone proxy of our own, gateway-agnostic, smaller surface, less credibility by association.
+- **B. First target.** (1) AWS (IAM/STS scoped sessions fit leases naturally; checks via describe/get). (2) GitHub (simplest read-back; already covered by planproof). (3) Kubernetes (admission-controller analogy; kubectl read-back). (4) Two targets from the start to prove the adapter boundary.
+- **C. Ticket system.** (1) Jira Cloud (ubiquitous, OAuth app). (2) GitHub Issues (no extra account for reviewers). (3) Pluggable with a file-backed fake first.
+- **D. Signing.** (1) Ed25519 keys held by the lease service, verified offline by the gateway. (2) HMAC shared secret (simpler, no offline verification). (3) Sigstore/keyless for the evidence record only.
+- **E. Evidence log integrity.** (1) Hash-chained JSONL. (2) Plain append-only JSONL, integrity deferred. (3) Transparency-log style (Merkle root published per day).
+- **F. Expected-result language.** (1) JMESPath over the check's JSON result. (2) CEL. (3) Small typed predicate set (`equals`, `contains`, `count`, `absent`) only.
+- **G. Language.** (1) Python throughout. (2) Python core, Go sidecar if Option A(2).
+- **H. License and visibility.** (1) Apache-2.0, private until permission settled. (2) MIT. (3) Private indefinitely, demo video only.
+
+## Not in scope (v1)
+Agent orchestration, LLM-judged verification, multi-tenant deployment, UI beyond evidence rendering, any employer data or identifiers.
+
+## Milestones (sketch; to size after choices)
+M1 plan schema, hashing, gating logic with unit tests. M2 gateway plugin + fake target end to end. M3 lease service with scoped credentials for the first target. M4 verifier + evidence write-back. M5 injection/tampering suite with results table. M6 control map and README with demo recording.

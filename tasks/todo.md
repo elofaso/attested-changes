@@ -3,10 +3,10 @@
 Decisions and milestones: docs/architecture.md.
 
 ## M1 Plan schema, hashing, gating logic
-- [ ] Plan schema (steps, checks) and canonical JSON
-- [ ] plan_hash and per-step call digest
-- [ ] Gate state machine: next-step match, single consumption, expiry
-- [ ] Unit tests, including altered-args and out-of-order refusals
+- [x] Plan schema (steps, checks) and canonical JSON: plan.py, canonical.py (code-point key order, pinned by test)
+- [x] plan_hash and per-step call digest: hashing.py, pinned hash test
+- [x] Gate state machine: next-step match, single consumption, expiry: gate.py and lease.py
+- [x] Unit tests, including altered-args and out-of-order refusals: tests/, 102 passed
 
 ## M2 Gateway plugin + fake target
 ## M3 Lease service with scoped AWS credentials

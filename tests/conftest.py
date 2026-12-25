@@ -1,20 +1,49 @@
+import json
+import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from attested_changes import (
+    ChangeVerifier,
+    EvidenceStore,
     ExecutionGate,
+    FakeReader,
     FakeSts,
+    FileTickets,
     Lease,
     LeaseService,
     Plan,
     PlanRegistry,
     Signer,
     Verifier,
+    approve,
     plan_hash,
 )
+from attested_changes.faketarget import FakeTarget
 
 T0 = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+
+
+_service_root = None
+
+
+@pytest.fixture(autouse=True)
+def _service_files(tmp_path):
+    """Where ``make_service`` puts a service's evidence logs and tickets."""
+    global _service_root
+    _service_root = tmp_path / "services"
+
+
+def write_ticket(directory, ticket="CHG-0001", **overrides) -> None:
+    values = {
+        "id": ticket,
+        "status": "approved",
+        "window_start": "2020-01-01T00:00:00+00:00",
+        "window_end": "2100-01-01T00:00:00+00:00",
+    }
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / f"{ticket}.json").write_text(json.dumps({**values, **overrides}))
 
 
 class FakeClock:
@@ -106,7 +135,116 @@ def make_service(clock, *plans: Plan, minter="fake", **options):
     approver = Signer.generate()
     if minter == "fake":
         minter = FakeSts(clock)
+    root = _service_root / uuid.uuid4().hex
+    for item in plans:
+        write_ticket(root / "tickets", item.ticket)
+    defaults = {
+        "evidence": EvidenceStore(root / "evidence"),
+        "tickets": FileTickets(root / "tickets"),
+        "verdict_verifier": Verifier.from_signer(Signer.generate()),
+        "check_tools": frozenset(c.tool for item in plans for c in item.checks),
+    }
     service = LeaseService(
-        registry, Verifier.from_signer(approver), Signer.generate(), minter, clock, **options
+        registry,
+        Verifier.from_signer(approver),
+        Signer.generate(),
+        minter,
+        clock,
+        **{**defaults, **options},
     )
     return service, approver, minter
+
+
+GROUP = "sg-0000demo"
+RULE = {"port": 443, "cidr": "192.0.2.0/24"}
+STEPS = (
+    ("authorize_ingress", {"group_id": GROUP, **RULE}),
+    ("tag_resource", {"resource_id": GROUP, "key": "change", "value": "CHG-0001"}),
+)
+
+
+def target_plan_dict(**extra) -> dict:
+    """A plan over ``FakeTarget`` whose checks hold once both steps have run."""
+    return {
+        "ticket": "CHG-0001",
+        "steps": [
+            {"id": f"step-{i}", "tool": tool, "args": args}
+            for i, (tool, args) in enumerate(STEPS, 1)
+        ],
+        "checks": [
+            {
+                "id": "rule",
+                "tool": "describe_security_group",
+                "args": {"group_id": GROUP},
+                "select": "rules",
+                "expect": {"op": "contains", "value": RULE},
+            },
+            {
+                "id": "tag",
+                "tool": "list_tags",
+                "args": {"resource_id": GROUP},
+                "select": "change",
+                "expect": {"op": "equals", "value": "CHG-0001"},
+            },
+        ],
+        **extra,
+    }
+
+
+class World:
+    """Approval, lease service, fake target and verifier, wired as deployed."""
+
+    def __init__(self, clock, root, plan=None):
+        self.clock = clock
+        self.plan = Plan.from_dict(plan or target_plan_dict())
+        self.verdict_signer = Signer.generate()
+        self.evidence = EvidenceStore(root / "evidence")
+        self.tickets = FileTickets(root / "tickets")
+        write_ticket(root / "tickets", self.plan.ticket)
+        self.service, self.approver, self.sts = make_service(
+            clock,
+            self.plan,
+            evidence=self.evidence,
+            tickets=self.tickets,
+            verdict_verifier=Verifier.from_signer(self.verdict_signer),
+            check_tools=FakeReader.tools,
+        )
+        self.target = FakeTarget({GROUP: {"rules": []}})
+        self.sleeps = []
+
+    def token(self):
+        return approve(self.plan, "approver@example.com", self.approver, self.clock())
+
+    def issue(self) -> str:
+        issued = self.service.issue(self.token(), "session-1", timedelta(minutes=15))
+        return issued.lease.lease_id
+
+    def run(self, lease_id, count=len(STEPS), apply=True, service=None):
+        service = service or self.service
+        for tool, args in STEPS[:count]:
+            decision = service.admit(lease_id, "session-1", tool, args)
+            assert decision.allowed, decision.message
+            if apply:
+                self.target.call(tool, args)
+            service.complete(lease_id, decision, "returned")
+
+    def verifier(self, client=None, reader=None, **options):
+        return ChangeVerifier(
+            client or self.service,
+            reader or FakeReader(self.target),
+            self.tickets,
+            Verifier.from_signer(self.approver),
+            Verifier.from_signer(self.service._signer),
+            self.verdict_signer,
+            self.clock,
+            sleep=self.sleeps.append,
+            **options,
+        )
+
+    def payload(self, token):
+        return Verifier.from_signer(self.verdict_signer).verify(token, "verdict")
+
+
+@pytest.fixture
+def world(clock, tmp_path) -> World:
+    return World(clock, tmp_path / "world")

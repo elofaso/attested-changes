@@ -1,3 +1,5 @@
+import json
+import os
 from datetime import timedelta
 
 import pytest
@@ -6,11 +8,17 @@ from attested_changes import (
     AdmitEvent,
     CallContext,
     CompleteEvent,
+    EvidenceError,
+    EvidenceLog,
+    EvidenceStore,
+    FileTickets,
     IssueCode,
     LeaseIssueError,
+    LeaseService,
     LeaseServiceError,
     MintError,
     Plan,
+    PlanRegistry,
     RefusalCode,
     RemoteAdmitter,
     Signer,
@@ -20,7 +28,7 @@ from attested_changes import (
     verify_approval,
 )
 from attested_changes.credentials import session_policy
-from conftest import T0, make_service, plan_dict, scoped_plan_dict
+from conftest import T0, make_service, plan_dict, scoped_plan_dict, write_ticket
 
 TTL = timedelta(minutes=30)
 HOST = {"host": "a.example.com"}
@@ -352,3 +360,282 @@ def test_bare_plan_dict_still_issues(clock):
     service, approver, sts = make_service(clock, plan)
     assert service.issue(token_for(plan, approver), "s", TTL).lease.scope == ()
     assert sts.calls == []
+
+
+def codes_in(service_log):
+    return [json.loads(line)["data"].get("code") for line in service_log.read_bytes().splitlines()]
+
+
+def guarded(clock, tmp_path, plan=None, **options):
+    plan = plan or Plan.from_dict(plan_dict())
+    service, approver, sts = make_service(
+        clock, plan, evidence=EvidenceStore(tmp_path / "log"), **options
+    )
+    return service, token_for(plan, approver), plan
+
+
+def assert_refused_and_logged(service, token, code, tmp_path):
+    refused(service, token, code)
+    log = tmp_path / "log" / "service.jsonl"
+    assert codes_in(log) == [code.value]
+    assert token.encode() not in log.read_bytes()
+    assert service._entries == {} and service._used_approvals == set()
+
+
+def test_no_checks(clock, tmp_path):
+    plan = Plan.from_dict({**plan_dict(), "checks": []})
+    service, token, _ = guarded(clock, tmp_path, plan)
+    assert_refused_and_logged(service, token, IssueCode.NO_CHECKS, tmp_path)
+
+
+def test_check_the_verifier_cannot_read(clock, tmp_path):
+    service, token, _ = guarded(clock, tmp_path, check_tools=frozenset({"other"}))
+    assert_refused_and_logged(service, token, IssueCode.UNCHECKABLE_PLAN, tmp_path)
+
+
+def test_check_that_does_not_compile(clock, tmp_path):
+    data = plan_dict()
+    data["checks"][0]["select"] = "Hosts["
+    service, token, _ = guarded(clock, tmp_path, Plan.from_dict(data))
+    assert_refused_and_logged(service, token, IssueCode.UNCHECKABLE_PLAN, tmp_path)
+
+
+def window(start, end):
+    return {
+        "window_start": (T0 + timedelta(minutes=start)).isoformat(),
+        "window_end": (T0 + timedelta(minutes=end)).isoformat(),
+    }
+
+
+@pytest.mark.parametrize(
+    "overrides, code",
+    [
+        (None, IssueCode.TICKET_UNAVAILABLE),
+        ({"id": "CHG-0002"}, IssueCode.TICKET_UNAVAILABLE),
+        ({"status": "draft"}, IssueCode.TICKET_NOT_APPROVED),
+        ({"status": "Approved"}, IssueCode.TICKET_NOT_APPROVED),
+        (window(1, 60), IssueCode.TICKET_OUTSIDE_WINDOW),
+        (window(-60, -1), IssueCode.TICKET_OUTSIDE_WINDOW),
+        (window(0, 29), IssueCode.TICKET_OUTSIDE_WINDOW),
+    ],
+)
+def test_ticket_refusals(clock, tmp_path, overrides, code):
+    service, token, _ = guarded(clock, tmp_path, tickets=FileTickets(tmp_path / "t"))
+    if overrides is not None:
+        write_ticket(tmp_path / "t", **overrides)
+    assert_refused_and_logged(service, token, code, tmp_path)
+
+
+def test_lease_may_fill_the_window(clock, tmp_path):
+    service, token, _ = guarded(clock, tmp_path, tickets=FileTickets(tmp_path / "t"))
+    write_ticket(tmp_path / "t", **window(0, 30))
+    service.issue(token, "session-1", TTL)
+
+
+def broken_append(*args, **kwargs):
+    raise EvidenceError("disk")
+
+
+def test_issue_without_an_evidence_log(clock, tmp_path, monkeypatch):
+    service, token, _ = guarded(clock, tmp_path)
+    with monkeypatch.context() as patch:
+        patch.setattr(EvidenceLog, "append", broken_append)
+        refused(service, token, IssueCode.EVIDENCE_UNAVAILABLE)
+    assert service._entries == {}
+    service.issue(token, "session-1", TTL)  # the approval was not used up
+
+
+def test_mint_failure_ends_the_log_and_lists_nothing(clock, scoped):
+    service, approver, _ = make_service(clock, scoped, minter=FailingSts(MintError("denied")))
+    refused(service, token_for(scoped, approver), IssueCode.MINT_FAILED)
+    directory = service._evidence.directory
+    (log,) = [p for p in directory.iterdir() if p.name != "service.jsonl"]
+    entries = service._evidence.read(log.stem)
+    assert [e.type for e in entries] == ["issued", "ended"]
+    assert entries[-1].data == {"reason": "mint_failed"}
+    assert service.ended_leases() == []
+    assert codes_in(directory / "service.jsonl") == ["MINT_FAILED"]
+
+
+@pytest.mark.parametrize("same", ["approval-service", "approval-verdict", "service-verdict"])
+def test_equal_keys_are_refused(tmp_path, same):
+    approver, signer, verdict = Signer.generate(), Signer.generate(), Signer.generate()
+    if same == "approval-service":
+        approver = signer
+    elif same == "approval-verdict":
+        verdict = approver
+    else:
+        verdict = signer
+    with pytest.raises(ValueError, match="must all differ"):
+        LeaseService(
+            PlanRegistry(),
+            Verifier.from_signer(approver),
+            signer,
+            None,
+            evidence=EvidenceStore(tmp_path),
+            tickets=FileTickets(tmp_path),
+            verdict_verifier=Verifier.from_signer(verdict),
+            check_tools=frozenset(),
+        )
+
+
+def types(service, lease_id):
+    return [e.type for e in service.evidence(lease_id)]
+
+
+def test_issued_entry(parts, scoped):
+    service, approver, _ = parts
+    token = token_for(scoped, approver)
+    issued = service.issue(token, "session-1", TTL)
+    (entry,) = service.evidence(issued.lease.lease_id)
+    assert entry.data == {
+        "plan": scoped.to_dict(),
+        "approval_token": token,
+        "lease_token": issued.token,
+    }
+
+
+def test_admit_is_on_disk_before_the_allow(parts, scoped, monkeypatch):
+    service = parts[0]
+    lease_id = issue(parts, scoped)
+    real, order = EvidenceLog.append, []
+
+    def spy(log, type_, data, at):
+        entry = real(log, type_, data, at)
+        on_disk = log.path.read_bytes().count(b'"type":"admit"')
+        order.append((type_, on_disk, len(service._events), dict(service._entries[lease_id].pending)))
+        return entry
+
+    monkeypatch.setattr(EvidenceLog, "append", spy)
+    decision = service.admit(lease_id, "session-1", STEPS[0], HOST, "r1")
+    order.append("returned")
+    assert decision.allowed
+    assert order == [("admit", 1, 0, {}), "returned"]
+
+
+def test_unlogged_call_is_refused_and_ends_the_lease(parts, scoped, monkeypatch):
+    service = parts[0]
+    lease_id = issue(parts, scoped)
+    real = os.fsync
+    calls = []
+
+    def once(fd):
+        calls.append(fd)
+        if len(calls) == 1:
+            raise OSError("disk")
+        real(fd)
+
+    monkeypatch.setattr(os, "fsync", once)
+    decision = service.admit(lease_id, "session-1", STEPS[0], HOST)
+    assert not decision.allowed and decision.code is RefusalCode.EVIDENCE_UNAVAILABLE
+    assert service._entries[lease_id].pending == {}
+    assert service.status(lease_id)["reason"] == "evidence_failure"
+    assert service.admit(lease_id, "session-1", STEPS[1], HOST).code is RefusalCode.GATE_SEALED
+    assert service.ended_leases() == [lease_id]
+
+
+def test_lasting_disk_failure_refuses_everything(parts, scoped, monkeypatch):
+    service = parts[0]
+    lease_id = issue(parts, scoped)
+
+    def broken(fd):
+        raise OSError("disk")
+
+    monkeypatch.setattr(os, "fsync", broken)
+    assert not service.admit(lease_id, "session-1", STEPS[0], HOST).allowed
+    assert not service.admit(lease_id, "session-1", STEPS[1], HOST).allowed
+
+
+def test_unlogged_refusal_ends_the_lease(parts, scoped, monkeypatch):
+    service = parts[0]
+    lease_id = issue(parts, scoped)
+    with monkeypatch.context() as patch:
+        patch.setattr(EvidenceLog, "append", broken_append)
+        decision = service.admit(lease_id, "session-1", "host.delete", HOST)
+    assert decision.code is RefusalCode.STEP_MISMATCH
+    assert not service.admit(lease_id, "session-1", STEPS[0], HOST).allowed
+    assert service.status(lease_id)["reason"] == "evidence_failure"
+
+
+def test_unlogged_completion_ends_the_lease_and_raises(parts, scoped, monkeypatch):
+    service = parts[0]
+    lease_id = issue(parts, scoped)
+    decision = service.admit(lease_id, "session-1", STEPS[0], HOST)
+    with monkeypatch.context() as patch:
+        patch.setattr(EvidenceLog, "append", broken_append)
+        with pytest.raises(LeaseServiceError) as raised:
+            service.complete(lease_id, decision, "returned")
+    assert raised.value.code == "EVIDENCE_UNAVAILABLE"
+    assert service.status(lease_id)["reason"] == "evidence_failure"
+
+
+def test_refused_args_are_not_logged(parts, scoped):
+    service = parts[0]
+    lease_id = issue(parts, scoped)
+    for target in (lease_id, "nope"):
+        service.admit(target, "session-1", "host.delete", {"password": "s3cr3t-value"})
+        service.admit(target, "session-1", "t\ud800" + "x" * 1000, {1: "s3cr3t-value"}, "\ud800")
+    directory = service._evidence.directory
+    written = b"".join(p.read_bytes() for p in directory.iterdir())
+    assert b"s3cr3t" not in written and b"x" * 300 not in written
+    assert types(service, lease_id) == ["issued", "admit", "admit"]
+    assert service.status(lease_id)["state"] == "active"
+    assert b"unknown_lease" in (directory / "service.jsonl").read_bytes()
+
+
+@pytest.mark.parametrize("reason", ["completed", "step_error", "revoked", "expired"])
+def test_a_lease_ends_once(parts, scoped, clock, reason):
+    service = parts[0]
+    lease_id = issue(parts, scoped)
+    for tool in STEPS if reason == "completed" else STEPS[:1]:
+        decision = service.admit(lease_id, "session-1", tool, HOST)
+        service.complete(lease_id, decision, "error" if reason == "step_error" else "returned")
+    if reason == "revoked":
+        service.revoke(lease_id)
+    if reason == "expired":
+        clock.advance(minutes=30)
+    assert service.status(lease_id)["reason"] == reason
+    service.revoke(lease_id)
+    clock.advance(hours=1)
+    ended = [e.data for e in service.evidence(lease_id) if e.type == "ended"]
+    assert ended == [{"reason": reason}]
+    assert not service.admit(lease_id, "session-1", STEPS[1], HOST).allowed
+    assert types(service, lease_id)[-1] == "admit"  # still logged after the end
+
+
+def test_clock_going_back_does_not_reopen_an_expired_lease(parts, scoped, clock):
+    service = parts[0]
+    lease_id = issue(parts, scoped)
+    clock.advance(minutes=30)
+    assert service.ended_leases() == [lease_id]
+    clock.advance(minutes=-10)
+    assert service.admit(lease_id, "session-1", STEPS[0], HOST).code is RefusalCode.GATE_SEALED
+
+
+def test_report(parts, scoped):
+    service = parts[0]
+    lease_id = issue(parts, scoped)
+    for session, text in (("session-2", "x"), ("session-1", "é" * 2049), ("session-1", "\ud800")):
+        with pytest.raises(LeaseServiceError):
+            service.report(lease_id, session, text)
+    service.report(lease_id, "session-1", "é" * 2048)
+    with pytest.raises(LeaseServiceError) as raised:
+        service.report(lease_id, "session-1", "again")
+    assert raised.value.code == "REPORT_EXISTS"
+    assert types(service, lease_id) == ["issued", "agent_report"]
+
+
+@pytest.mark.parametrize("method", ["evidence", "status", "revoke"])
+def test_unknown_lease_is_named(parts, method):
+    with pytest.raises(LeaseServiceError) as raised:
+        getattr(parts[0], method)("nope")
+    assert raised.value.code == "UNKNOWN_LEASE"
+
+
+def test_completion_names_its_step(parts, scoped):
+    service = parts[0]
+    lease_id = issue(parts, scoped)
+    decision = service.admit(lease_id, "session-1", STEPS[0], HOST)
+    service.complete(lease_id, decision, "returned")
+    event = service.events[-1]
+    assert (event.lease_id, event.step_index, event.step_id) == (lease_id, 0, "stop")

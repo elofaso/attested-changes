@@ -142,7 +142,7 @@ class Predicate:
 
 @dataclass(frozen=True)
 class Check:
-    """A read-only call and the expected result. ``select`` is not evaluated in M1."""
+    """A read-only call and the expected result, evaluated by ``checks`` after the lease ends."""
 
     id: str
     tool: str

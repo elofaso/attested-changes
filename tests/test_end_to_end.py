@@ -12,10 +12,13 @@ from attested_changes import (
     PlanRegistry,
     RefusalCode,
     RemoteAdmitter,
+    Verifier,
     approve,
+    verify_anchor,
 )
 from attested_changes.faketarget import FakeTarget, GatedTarget
 from attested_changes.leaseservice_http import LeaseServiceClient, serve
+from conftest import STEPS as TARGET_STEPS
 from conftest import make_lease, make_service, scope_dict
 
 GROUP = "sg-0000demo"
@@ -123,6 +126,15 @@ def test_approve_issue_and_gated_execution(clock):
                 {"id": f"step-{i}", "tool": tool, "args": args}
                 for i, (tool, args) in enumerate(STEPS, 1)
             ],
+            "checks": [
+                {
+                    "id": "closed",
+                    "tool": "describe_security_group",
+                    "args": {"group_id": GROUP},
+                    "select": "rules",
+                    "expect": {"op": "count", "value": 0},
+                }
+            ],
             "credentials": [
                 scope_dict(
                     actions=[
@@ -166,5 +178,43 @@ def test_approve_issue_and_gated_execution(clock):
             "CompleteEvent",
             "AdmitEvent",
         ]
+    finally:
+        server.shutdown()
+
+
+def test_approve_execute_verify_over_http(world):
+    """Approve, issue, execute, verify; the verdict ends up on the ticket and in the log."""
+    server = serve(world.service)
+    try:
+        client = LeaseServiceClient(f"http://127.0.0.1:{server.port}")
+        lease = client.issue(world.token(), "session-1", timedelta(minutes=15))
+        gated = GatedTarget(world.target, RemoteAdmitter(client))
+        for index, (tool, args) in enumerate(TARGET_STEPS):
+            ctx = CallContext("session-1", lease.lease_id, tool, args, f"req-{index}")
+            assert gated.call(ctx) == {}
+        client.report(lease.lease_id, "session-1", "done")
+        report = world.verifier(client=client).run_once()
+        assert report.errors == {}
+        (result,) = report.results
+        assert result.verdict == "passed"
+        assert world.tickets.get_verdict("CHG-0001", lease.lease_id) == result.token
+        entries = client.evidence(lease.lease_id)
+        assert [e.type for e in entries] == [
+            "issued",
+            "admit",
+            "complete",
+            "admit",
+            "complete",
+            "ended",
+            "agent_report",
+            "verdict",
+        ]
+        verify_anchor(
+            entries,
+            lease.lease_id,
+            result.token,
+            Verifier.from_signer(world.verdict_signer),
+        )
+        assert client.status(lease.lease_id)["verdict"] == "passed"
     finally:
         server.shutdown()

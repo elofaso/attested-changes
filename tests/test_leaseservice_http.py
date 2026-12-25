@@ -18,7 +18,7 @@ from attested_changes import (
     approve,
 )
 from attested_changes.leaseservice_http import LeaseServiceClient, serve
-from conftest import T0, make_service, scoped_plan_dict
+from conftest import T0, make_service, plan_dict, scoped_plan_dict
 
 TTL = timedelta(minutes=30)
 HOST = {"host": "a.example.com"}
@@ -70,7 +70,11 @@ def test_whole_flow(parts, capfd, caplog):
 def test_types_survive_the_wire(clock):
     """1 and 1.0 digest differently; JSON over HTTP must keep them apart."""
     plan = Plan.from_dict(
-        {"ticket": "CHG-0001", "steps": [{"id": "a", "tool": "t", "args": {"n": 1.0, "é": "é"}}]}
+        {
+            "ticket": "CHG-0001",
+            "steps": [{"id": "a", "tool": "t", "args": {"n": 1.0, "é": "é"}}],
+            "checks": plan_dict()["checks"],
+        }
     )
     service, approver, _ = make_service(clock, plan)
     server = serve(service)
@@ -286,3 +290,76 @@ def test_bad_issue_reply_hides_secrets(body):
             client.issue("token", "session-1", TTL)
     assert "s3cr3t" not in "".join(traceback.format_exception(raised.value))
     assert raised.value.__cause__ is None
+
+
+def test_evidence_report_status_and_verdict_routes(world):
+    server = serve(world.service)
+    try:
+        client = LeaseServiceClient(f"http://127.0.0.1:{server.port}")
+        lease_id = world.issue()
+        assert client.ended_leases() == []
+        assert client.status(lease_id)["state"] == "active"
+        client.report(lease_id, "session-1", "done")
+        with pytest.raises(LeaseServiceError) as raised:
+            client.report(lease_id, "session-1", "done")
+        assert raised.value.code == "REPORT_EXISTS"
+        world.run(lease_id, service=client)
+        assert client.events() == world.service.events
+        assert client.ended_leases() == [lease_id]
+        assert client.evidence(lease_id) == world.service.evidence(lease_id)
+        with pytest.raises(LeaseServiceError) as raised:
+            client.submit_verdict(lease_id, "junk")
+        assert raised.value.code == "BAD_VERDICT"
+        for call in (client.status, client.evidence):
+            with pytest.raises(LeaseServiceError) as raised:
+                call("nope")
+            assert raised.value.code == "UNKNOWN_LEASE"
+    finally:
+        server.shutdown()
+
+
+@pytest.mark.parametrize(
+    "size, status", [(64 * 1024 + 1, 400), (1024 * 1024, 400), (1024 * 1024 + 1, 413)]
+)
+def test_only_the_verdict_route_takes_a_large_body(parts, size, status):
+    assert request(parts[3], "POST", "/v1/leases/x/verdict", b"x" * size)[0] == status
+    assert request(parts[3], "POST", "/v1/leases/x/report", b"x" * size)[0] == 413
+
+
+@pytest.mark.parametrize(
+    "path, body",
+    [
+        ("/v1/leases/x/report", {"session_id": "s"}),
+        ("/v1/leases/x/report", {"session_id": "s", "text": 1}),
+        ("/v1/leases/x/verdict", {"token": "t"}),
+        ("/v1/leases/x/verdict", {"token": "t", "outputs": []}),
+    ],
+)
+def test_malformed_new_routes_are_400(parts, path, body):
+    assert request(parts[3], "POST", path, json.dumps(body))[0] == 400
+
+
+@pytest.mark.parametrize(
+    "status, body", [(200, b'{"allowed":true}'), (200, b"[1]"), (500, b"<html>")]
+)
+def test_bad_replies_to_the_verifier_fail_closed(status, body):
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+    try:
+        client = LeaseServiceClient(f"http://127.0.0.1:{server.server_address[1]}", timeout=1)
+        for call in (client.ended_leases, lambda: client.status("x"), lambda: client.evidence("x")):
+            with pytest.raises(LeaseServiceError):
+                call()
+    finally:
+        server.shutdown()
+        server.server_close()

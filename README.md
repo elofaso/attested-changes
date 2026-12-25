@@ -12,7 +12,7 @@ Most agent gateways decide *before* a call whether it may run, and some sign a r
 4. The approval yields a short-lived, single-plan **lease**: a signed token carrying the plan hash, session, expiry and the credential scope the plan needs. Scoped credentials are minted per lease; the agent never holds target credentials beforehand.
 5. A gateway plugin **gates** each call: valid lease, call digest equals the next unexecuted step, not expired. Anything else is refused and logged.
 6. A separate **verifier** identity, with read-only credentials, runs every check after execution and decides pass or fail in code. The agent's own report is stored but never used for the verdict.
-7. An append-only, hash-chained **evidence** record (plan, approval, lease, every permitted and refused call, check outputs, verdict) is written back to the change record.
+7. An append-only, hash-chained **evidence** record (plan, approval, lease, every permitted and refused call, check outputs, verdict) is kept per lease, and the signed verdict, with the log's latest hash, is written back to the change record.
 
 Design goal: a change is equally safe whoever or whatever runs it. Every control above is enforced by code; the agent's instructions carry nothing load-bearing. Known gap: calls not routed through the gateway are invisible to it, so the agent must hold no direct target credentials.
 

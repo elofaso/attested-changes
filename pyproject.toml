@@ -5,7 +5,7 @@ description = "Approval-bound, lease-gated execution of AI-agent changes with ou
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.12"
-dependencies = ["cryptography"]
+dependencies = ["cryptography", "jmespath"]
 
 [project.optional-dependencies]
 dev = ["pytest"]

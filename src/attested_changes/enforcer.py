@@ -142,6 +142,10 @@ class CompleteEvent:
     request_id: str
     tool: str
     outcome: str
+    # Filled by the lease service, which knows which step came back.
+    lease_id: str | None = None
+    step_index: int | None = None
+    step_id: str | None = None
 
 
 @dataclass(frozen=True)

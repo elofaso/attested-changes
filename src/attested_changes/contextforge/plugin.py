@@ -12,7 +12,8 @@ config of exactly one of two keys:
   authentication (docs/m3-notes.md).
 * ``{"plans_dir": ...}``: a directory whose plan files all load. The cursor is in
   this process, so this mode is for tests and single-worker demos. Its lease
-  store starts empty and only code holding this object can fill it.
+  store starts empty and only code holding this object can fill it. It writes
+  no evidence log and nothing in it is verified (docs/m4-notes.md).
 
 The constructor checks all of this, and one of two things happens if any of it is
 wrong:

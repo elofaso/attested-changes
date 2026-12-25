@@ -35,5 +35,27 @@ Open gaps, not closed by M3 (docs/m3-notes.md):
 - [ ] STS minimum is 900 s and revoke cannot recall credentials, so they can outlive the lease
 - [ ] State is in memory: a restart forgets used approvals
 ## M4 Verifier and evidence write-back
+Spec: docs/m4-spec.md. Gaps: docs/m4-notes.md.
+- [x] evidence.py: hash-chained JSONL per lease and service.jsonl, fsync before return, verify_chain and verify_anchor; tests/test_evidence.py
+- [x] tickets.py: TicketReader and TicketWriter protocols, FileTickets with create-once verdicts; tests/test_tickets.py
+- [x] checks.py: JMESPath select and typed predicates; jmespath added to dependencies; tests/test_checks.py
+- [x] readers.py: FakeReader and AwsReader with a fixed table of read calls; tests/test_readers.py
+- [x] tests/test_aws_reader_integration.py written, skipped without ATTESTED_CHANGES_VERIFIER_ROLE_ARN (not run against any account)
+- [x] leaseservice.py: log before allow, no-checks and ticket refusals, lease end, report, submit_verdict; tests/test_leaseservice.py
+- [x] leaseservice_http.py: status, evidence, ended, report and verdict routes; tests/test_leaseservice_http.py
+- [x] verifier.py: ChangeVerifier with run_once and run; verdict signed, on the ticket, then in the log; tests/test_verifier.py
+- [x] End to end: approve, issue, execute on the fake target, verify over HTTP; tests/test_end_to_end.py
+- [x] All tests pass: 570 passed, 2 skipped (the real STS and AWS reader tests)
+
+Open gaps, not closed by M4 (docs/m4-notes.md):
+- [ ] No verdict unless a verifier is running; nothing starts or watches it (command-line entry point is M6)
+- [ ] A lease's log is unprotected until its verdict is signed; service.jsonl is never anchored
+- [ ] A restart orphans leases: their logs stay readable but get no verdict
+- [ ] A lease whose end cannot be written to the log never gets a verdict
+- [ ] Ticket state is read at issue only, not per call or at verification
+- [ ] The verdict describes the target when read; outliving credentials or a call in flight can change it afterwards
+- [ ] Evidence, check outputs and approval tokens are readable by any caller that knows the lease id
+- [ ] A used approval can be replayed after a restart by anyone who read it in the evidence; rebuild the used list from the logs
+- [ ] Jira ticket adapter
 ## M5 Injection and tampering suite
 ## M6 Control map, README, demo recording

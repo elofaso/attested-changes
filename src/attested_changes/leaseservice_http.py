@@ -3,8 +3,10 @@
 Standard library only, for loopback use and the demo. There is no
 authentication and no TLS: any local process that can reach the port can issue
 with an approval token it holds, read every event (which names lease and session
-ids), consume steps and revoke. The reply to an issue carries the credentials in
-clear text. ``serve`` refuses a non-loopback host; a real deployment needs mutual
+ids) and every lease's evidence (plan, approval and lease tokens, check outputs),
+consume steps, file the report and revoke. A verdict is accepted only with the
+verifier's signature. The reply to an issue carries the credentials in clear
+text. ``serve`` refuses a non-loopback host; a real deployment needs mutual
 authentication on the gateway-to-service hop first.
 """
 
@@ -23,10 +25,13 @@ from urllib.parse import quote, unquote, urlsplit
 from .canonical import canonical_json
 from .credentials.aws_sts import Credentials
 from .enforcer import AdmitEvent, CompleteEvent
+from .evidence import Entry
 from .gate import Decision
 from .leaseservice import LeaseIssueError, LeaseService, LeaseServiceError
 
 MAX_BODY = 64 * 1024
+# The verdict route only: it carries the check outputs.
+MAX_VERDICT_BODY = 1024 * 1024
 # How much of an oversized body is read and dropped so the client can see the 413.
 _MAX_DRAIN = 1024 * 1024
 _CREDENTIAL_TEXT = ("access_key_id", "secret_access_key", "session_token")
@@ -61,7 +66,14 @@ def _fields(body: Any, **kinds: type | tuple[type, ...]) -> list[Any]:
 def _event_to_dict(event: AdmitEvent | CompleteEvent) -> dict:
     common = {"time": event.time.isoformat(), "request_id": event.request_id, "tool": event.tool}
     if isinstance(event, CompleteEvent):
-        return {"type": "complete", **common, "outcome": event.outcome}
+        return {
+            "type": "complete",
+            **common,
+            "outcome": event.outcome,
+            "lease_id": event.lease_id,
+            "step_index": event.step_index,
+            "step_id": event.step_id,
+        }
     return {
         "type": "admit",
         **common,
@@ -74,7 +86,8 @@ def _event_to_dict(event: AdmitEvent | CompleteEvent) -> dict:
 def _event_from_dict(d: dict) -> AdmitEvent | CompleteEvent:
     time = datetime.fromisoformat(d["time"])
     if d["type"] == "complete":
-        return CompleteEvent(time, d["request_id"], d["tool"], d["outcome"])
+        names = ("request_id", "tool", "outcome", "lease_id", "step_index", "step_id")
+        return CompleteEvent(time, *(d[name] for name in names))
     if d["type"] != "admit":
         raise ValueError("unknown event type")
     return AdmitEvent(
@@ -125,19 +138,27 @@ class _Handler(BaseHTTPRequestHandler):
             self.close_connection = True
 
     def _get(self) -> tuple[int, Any]:
-        if self.path != "/v1/events":
-            return 404, {"code": "NOT_FOUND", "message": "unknown path"}
-        return 200, [_event_to_dict(e) for e in self.server.service.events]
+        service = self.server.service
+        match self.path.split("/"):
+            case ["", "v1", "events"]:
+                return 200, [_event_to_dict(e) for e in service.events]
+            case ["", "v1", "leases", "ended"]:
+                return 200, service.ended_leases()
+            case ["", "v1", "leases", lease_id] if lease_id:
+                return 200, service.status(unquote(lease_id))
+            case ["", "v1", "leases", lease_id, "evidence"] if lease_id:
+                return 200, [e.to_dict() for e in service.evidence(unquote(lease_id))]
+        return 404, {"code": "NOT_FOUND", "message": "unknown path"}
 
-    def _read(self) -> bytes | None:
-        """The body, or None if it is over ``MAX_BODY``."""
+    def _read(self, limit: int) -> bytes | None:
+        """The body, or None if it is over ``limit``."""
         length = self.headers.get("Content-Length", "0")
         if self.headers.get("Transfer-Encoding") or not (length.isascii() and length.isdigit()):
             raise _BadRequest("a plain Content-Length is required")
         size = int(length)
-        if size <= MAX_BODY:
+        if size <= limit:
             return self.rfile.read(size)
-        left = min(size, _MAX_DRAIN)
+        left = min(size, max(_MAX_DRAIN, 2 * limit))
         while left > 0:
             chunk = self.rfile.read(min(left, MAX_BODY))
             if not chunk:
@@ -156,11 +177,14 @@ class _Handler(BaseHTTPRequestHandler):
             raise _BadRequest(f"body is not valid JSON: {type(exc).__name__}") from exc
 
     def _post(self) -> tuple[int, Any]:
-        raw = self._read()
+        parts = self.path.split("/")
+        verdict = len(parts) == 5 and parts[:3] == ["", "v1", "leases"] and parts[4] == "verdict"
+        limit = MAX_VERDICT_BODY if verdict else MAX_BODY
+        raw = self._read(limit)
         if raw is None:
-            return 413, {"code": "TOO_LARGE", "message": f"body over {MAX_BODY} bytes"}
+            return 413, {"code": "TOO_LARGE", "message": f"body over {limit} bytes"}
         service = self.server.service
-        match self.path.split("/"):
+        match parts:
             case ["", "v1", "leases"]:
                 return 201, self._issue(service, self._body(raw))
             case ["", "v1", "leases", lease_id, "admit"] if lease_id:
@@ -179,6 +203,14 @@ class _Handler(BaseHTTPRequestHandler):
                 return 204, None
             case ["", "v1", "leases", lease_id, "revoke"] if lease_id:
                 service.revoke(unquote(lease_id))
+                return 204, None
+            case ["", "v1", "leases", lease_id, "report"] if lease_id:
+                session_id, text = _fields(self._body(raw), session_id=str, text=str)
+                service.report(unquote(lease_id), session_id, text)
+                return 204, None
+            case ["", "v1", "leases", lease_id, "verdict"] if lease_id:
+                token, outputs = _fields(self._body(raw), token=str, outputs=dict)
+                service.submit_verdict(unquote(lease_id), token, outputs)
                 return 204, None
         return 404, {"code": "NOT_FOUND", "message": "unknown path"}
 
@@ -329,10 +361,38 @@ class LeaseServiceClient:
         except Exception as exc:
             raise LeaseServiceError(f"bad events reply: {type(exc).__name__}: {exc}") from exc
 
-    def _lease_path(self, lease_id: str, action: str) -> str:
+    def report(self, lease_id: str, session_id: str, text: str) -> None:
+        body = {"session_id": session_id, "text": text}
+        self._request("POST", self._lease_path(lease_id, "report"), body, 204)
+
+    def submit_verdict(self, lease_id: str, token: str, outputs: dict | None = None) -> None:
+        body = {"token": token, "outputs": outputs or {}}
+        self._request("POST", self._lease_path(lease_id, "verdict"), body, 204)
+
+    def ended_leases(self) -> list[str]:
+        data = self._request("GET", "/v1/leases/ended", None, 200)
+        if type(data) is not list or any(type(item) is not str for item in data):
+            raise LeaseServiceError("bad ended reply")
+        return data
+
+    def status(self, lease_id: str) -> dict:
+        data = self._request("GET", self._lease_path(lease_id), None, 200)
+        if type(data) is not dict or sorted(data) != ["reason", "state", "verdict"]:
+            raise LeaseServiceError("bad status reply")
+        return data
+
+    def evidence(self, lease_id: str) -> tuple[Entry, ...]:
+        data = self._request("GET", self._lease_path(lease_id, "evidence"), None, 200)
+        try:
+            return tuple(Entry.from_dict(d) for d in data)
+        except Exception as exc:
+            raise LeaseServiceError(f"bad evidence reply: {type(exc).__name__}: {exc}") from exc
+
+    def _lease_path(self, lease_id: str, action: str | None = None) -> str:
         # The id comes from a caller's header: quoted whole, it cannot change the route.
         try:
-            return f"/v1/leases/{quote(lease_id, safe='')}/{action}"
+            suffix = "" if action is None else f"/{action}"
+            return f"/v1/leases/{quote(lease_id, safe='')}{suffix}"
         except Exception as exc:
             raise LeaseServiceError(f"lease_id: {type(exc).__name__}") from exc
 

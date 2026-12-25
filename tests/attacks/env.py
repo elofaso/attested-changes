@@ -288,6 +288,9 @@ class Env:
         return self
 
     def __exit__(self, *exc) -> None:
+        for agent in self.agents:
+            if close := getattr(agent, "close", None):
+                close()
         for server in list(self._servers):
             self.stop(server)
 

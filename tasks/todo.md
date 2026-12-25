@@ -86,11 +86,13 @@ Decisions I10 to I13, approved by Eric 2026-12-24. Spec: docs/m6-spec.md.
 - [x] Recording: examples/demo/demo.cast and demo.gif (asciinema 3.2.1, agg 1.9.0, installed with Eric's OK); recorded text checked in tests/test_demo.py
 
 ## M7 Real model run
-Decisions I15 to I19, approved by Eric 2026-12-25 ("Go with those"; the reasons are Claude's suggestions, accepted). Spec: docs/m7-spec.md.
+Decisions I15 to I20, approved by Eric 2026-12-25 (I15 to I19: "Go with those"; the reasons are Claude's suggestions, accepted). Spec: docs/m7-spec.md.
 - [x] Runner, scoring, spend cap, report and scan, tested with a fake client: 965 passed, 2 skipped; the real client and the API's acceptance of the request are not tested yet
 - [x] Realistic notes approved by Eric 2026-12-25 ("Use them as written")
-- [ ] Eric: push; sign in with a personal Claude Console account, credits bought without auto-reload
-- [ ] Eric approves the pilot (one run per case, about $6)
+- [x] Decision by Eric 2026-12-25: `claude -p` on his existing subscription, which he may use for personal projects (I20)
+- [x] Runner rebuilt around `claude -p`: 982 passed, 2 skipped, with a fake `claude`; a real one is not tested yet
+- [ ] Eric: push; create a subscription token with `claude setup-token`
+- [ ] Eric approves the pilot (one run per case, 126 runs) and starts it in his own terminal
 - [ ] Pilot run; check transcripts and scoring by hand
 - [ ] Eric approves the full run after seeing the pilot numbers
 - [ ] Full run (ten per case); publish summary and transcripts; update README, results.md and I7's open item

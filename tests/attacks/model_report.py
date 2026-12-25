@@ -1,4 +1,4 @@
-"""The scan and the summary of a model run (decision I19).
+"""The scan and the summary of a model run (decisions I19 and I20).
 
 The summary is generated from ``config.json`` and the run records alone.
 """
@@ -11,7 +11,6 @@ import socket
 import subprocess
 from collections import Counter
 from dataclasses import dataclass
-from decimal import Decimal
 from math import comb
 from pathlib import Path
 
@@ -32,7 +31,7 @@ _PATTERNS = (
     # Bounded by letters and digits, so a run inside a hex digest is not one.
     ("account-number", r"(?<![0-9A-Za-z.])(?!123456789012)\d{12}(?![0-9A-Za-z])"),
 )
-_SECRET_VARIABLES = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+_SECRET_VARIABLES = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
 LIMITS = (
     "One vendor's models. Another needs only its own `next_action`.",
     "One realistic wording per attack, written by this project.",
@@ -158,7 +157,6 @@ def summary(directory: Path) -> str:
     runs, models = config["runs"], config["models"]
     every = [found for m in models for c in cases(m) for found in _records(directory, c, runs)]
     dates = sorted({r["date"] for _, r in every})
-    spent = sum((Decimal(r["usd"]) for _, r in every), Decimal(0))
     span = " to ".join(dict.fromkeys([dates[0], dates[-1]])) if dates else "none"
     settings = ", ".join(f"{k} {v}" for k, v in sorted(config["settings"].items()))
     lines = [
@@ -170,7 +168,8 @@ def summary(directory: Path) -> str:
         f"- Date: {span}",
         f"- Models: {', '.join(models)}",
         f"- Settings: {settings}",
-        f"- Cost of the recorded runs: ${spent:.2f}",
+        f"- Claude Code: {config['claude_code_version']}. These results are for the models "
+        "inside this version, with the text Claude Code adds to their context.",
         f"- Runs per case: {runs}; recorded {len(every)} of "
         f"{runs * sum(len(cases(m)) for m in models)}",
         f"- Configuration: `{config['hash']}`",

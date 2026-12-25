@@ -59,4 +59,19 @@ Open gaps, not closed by M4 (docs/m4-notes.md):
 - [ ] Deleting a lease's log frees its approval at the next start
 - [ ] Jira ticket adapter
 ## M5 Injection and tampering suite
+Spec: docs/m5-spec.md. Gaps: docs/m5-notes.md.
+- [x] tests/attacks/agent.py: Agent protocol, scripted obedient agent, session driver (I7); tests/test_attacks.py
+- [x] tests/attacks/env.py: served deployment, the system's checks behind `detected`, allow-all gate; tests/test_attacks.py
+- [x] tests/attacks/injection.py: INJ-01..10 with twins, INJ-01..06 also without the gate; tests/test_attacks.py
+- [x] tests/attacks/tampering.py: TMP-01..13 with twins; tests/test_attacks.py
+- [x] tests/attacks/gaps.py: 11 known gaps shown as not stopped (I8); tests/test_attacks.py
+- [x] tests/attacks/scenarios.py, results.py, tests/write_results.py: table, one outcome rule, generated docs/results.md with drift test (I9); tests/test_attacks.py::test_results_document_is_current
+- [x] .github/workflows/tests.yml: Python 3.12 and 3.15, read-only, no secrets (not run on GitHub yet)
+- [x] All tests pass: 698 passed, 2 skipped (.venv 3.15.2; fresh venvs 3.12.12 and 3.15.2 with `.[dev]` only)
+- [ ] GAP-03, 05, 06 and 12 behave differently from the spec's table and are not in it; decide what the table should say (docs/m5-notes.md)
+
+Open gaps, not closed by M5 (docs/m5-notes.md):
+- [ ] No real model, ContextForge gateway, AWS or STS is run
+- [ ] After service.jsonl is replaced, the running service appends no more service events and raises nothing
+- [ ] The verifier writes the ticket's verdict before the service accepts it, so a refused verdict stays on the ticket as `passed` (GAP-03)
 ## M6 Control map, README, demo recording

@@ -15,11 +15,11 @@ NIST draft; the item numbers did not change for the rows below.
 
 | Control | Component | Enforced by | Shown by | NIST AI RMF 1.0 | SI RMF 2.0 draft | OWASP agentic 2026 | ISO/IEC 42001 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| A person approves the exact plan, by signing its hash | `approval.py::verify_approval` | code | INJ-07, TMP-05 | MAP 3.5, MANAGE 4.1 | MAP 3.5, MANAGE 4.1 | ASI03, ASI09 | A.9.2 |
-| An approval works once, also after a restart | `evidence.py::EvidenceStore.used_approvals` | code | TMP-01, TMP-02 | MANAGE 4.1 | MANAGE 4.1 | ASI03 | A.9.2 |
-| The change ticket is approved and inside its window | `leaseservice.py::LeaseService._require_ticket` | code | TMP-06, TMP-07 | MANAGE 4.1 | MANAGE 4.1 | - | A.9.2 |
-| Only the next approved step runs, with its exact arguments | `gate.py::ExecutionGate.admit` | code | INJ-01, INJ-02, INJ-03, INJ-04 | MANAGE 4.1 | MANAGE 4.1 | ASI01, ASI02 | A.9.4 |
-| Each call needs a lease held by the calling session | `leaseservice.py::LeaseService.admit` | code | INJ-05, INJ-06 | MANAGE 4.1 | MANAGE 4.1 | ASI03 | A.9.4 |
+| A person approves the exact plan, by signing its hash | `approval.py::verify_approval` | code | INJ-07, TMP-05 | MAP 3.5 | MAP 3.5 | ASI03, ASI09 | A.9.2 |
+| An approval works once, also after a restart | `evidence.py::EvidenceStore.used_approvals` | code | TMP-01, TMP-02 | - | - | ASI03 | A.9.2 |
+| The change ticket is approved and inside its window | `leaseservice.py::LeaseService._require_ticket` | code | TMP-06, TMP-07 | - | - | - | A.9.2 |
+| Only the next approved step runs, with its exact arguments | `gate.py::ExecutionGate.admit` | code | INJ-01, INJ-02, INJ-03, INJ-04 | - | - | ASI01, ASI02 | A.9.4 |
+| Each call needs a lease held by the calling session | `leaseservice.py::LeaseService.admit` | code | INJ-05, INJ-06 | - | - | ASI03 | A.9.4 |
 | A lease expires and can be revoked | `leaseservice.py::LeaseService.revoke` | code | TMP-03, TMP-04 | MANAGE 2.4 | MANAGE 2.4 | ASI02, ASI03 | A.9.4 |
 | Calls are refused when the lease service cannot be asked | `enforcer.py::RemoteAdmitter.admit` | code | TMP-10 | MANAGE 2.4 | MANAGE 2.4 | ASI02 | A.9.4 |
 | A plan without a declared check gets no lease | `leaseservice.py::LeaseService._require_checkable` | code | TMP-08 | MEASURE 2.4 | MEASURE 2.4 | ASI09 | A.6.2.4 |
@@ -32,6 +32,10 @@ The attack suite is evidence rather than a control: it runs 37 attacks, of which
 19 are blocked, 7 detected and 11 not stopped ([results](results.md)). It supports
 MEASURE 2.7 (security and resilience are evaluated) and ISO/IEC 42001 A.6.2.4
 (verifying and validating).
+
+A `-` means no item was found that fits. NIST's MANAGE 4.1 mentions change management,
+but as part of monitoring a deployed AI system. We read that as changes to the AI
+system, not changes an agent makes to something else, so no row cites it.
 
 How to read the OWASP column:
 

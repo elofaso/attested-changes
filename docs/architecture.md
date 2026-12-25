@@ -23,7 +23,7 @@ Positioning: closes the gap between approval and verified outcome. Prior art cit
 - **Verifier**: separate process and identity; read-only adapters per target.
 - **Ticket adapter**: reads record state, writes evidence back.
 - **Test suite**: unit (hashing, gating), prompt-injection and tampering scenarios (altered args, replayed lease, expired lease, agent claiming success on a failed check, injected tool output telling the agent to skip verification), benign twins; CI runs deterministic half, paid agent runs optional.
-- **Control map** (one page): NIST AI RMF MANAGE 4.1, OWASP Agentic Top 10 (ASI01-03, ASI09), ISO 42001 clauses, each mapped to the component that enforces it and whether enforcement is code or instruction.
+- **Control map** (one page): NIST AI RMF, OWASP Agentic Top 10 (ASI01-03, ASI09), ISO 42001 clauses, each mapped to the component that enforces it and whether enforcement is code or instruction.
 
 ## Design-goal line
 Every control above is enforced by code in the gateway, lease service or verifier; the agent's instructions carry nothing load-bearing. Accepted gap: actions not routed through the gateway are invisible to it, so the agent must hold no direct target credentials (scoped credentials exist only inside a lease).

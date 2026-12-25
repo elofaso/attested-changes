@@ -11,9 +11,8 @@ _ROOT = Path(__file__).resolve().parents[1]
 _PAGE = _ROOT / "docs" / "control-map.md"
 _SOURCE = _ROOT / "src" / "attested_changes"
 
-_NIST = frozenset(
-    {"GOVERN 1.4", "MAP 3.5", "MEASURE 2.4", "MEASURE 2.7", "MANAGE 2.4", "MANAGE 4.1"}
-)
+# Without MANAGE 4.1: it is about changes to the AI system (see the page).
+_NIST = frozenset({"GOVERN 1.4", "MAP 3.5", "MEASURE 2.4", "MEASURE 2.7", "MANAGE 2.4"})
 _OWASP = frozenset(f"ASI{n:02}" for n in range(1, 11))
 _ISO = frozenset({"A.6.2.4", "A.6.2.6", "A.6.2.8", "A.9.2", "A.9.4"})
 
@@ -121,7 +120,7 @@ def problems(text: str) -> list[str]:
             found.append(f"'Enforced by' is neither code nor instruction: {row['Enforced by']}")
         shown.update(_shown(row["Shown by"], False, found))
         for column, known in _FRAMEWORKS.items():
-            if column == _OWASP_COLUMN and row[column] == "-":
+            if column != _ISO_COLUMN and row[column] == "-":
                 continue
             ids = row[column].split(", ")
             found += [f"unknown id in {column}: {i}" for i in ids if i not in known]
@@ -219,14 +218,18 @@ _BROKEN = {
     "gap dropped": (_drop_lines("| A verdict describes one"), "attack in no table: GAP-09"),
     "control dropped": (_drop_lines("| A verdict counts only"), "attack in no table: TMP-09"),
     "unknown framework id": (
-        _swap("MAP 3.5, MANAGE 4.1", "MAP 9.9, MANAGE 4.1"),
+        _swap("| MAP 3.5 |", "| MAP 9.9 |"),
         "unknown id in NIST AI RMF 1.0: MAP 9.9",
     ),
+    "dropped framework id": (
+        _swap("| MAP 3.5 |", "| MAP 3.5, MANAGE 4.1 |"),
+        "unknown id in NIST AI RMF 1.0: MANAGE 4.1",
+    ),
     "draft column differs": (
-        _swap("| MANAGE 2.4 | MANAGE 2.4 |", "| MANAGE 2.4 | MANAGE 4.1 |"),
+        _swap("| MANAGE 2.4 | MANAGE 2.4 |", "| MANAGE 2.4 | MEASURE 2.4 |"),
         "SI RMF 2.0 draft differs from NIST AI RMF 1.0",
     ),
-    "none outside OWASP": (
+    "none in the ISO column": (
         _swap("| A.9.2 |", "| - |"),
         "unknown id in ISO/IEC 42001: -",
     ),

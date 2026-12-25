@@ -21,7 +21,7 @@ NIST draft; the item numbers did not change for the rows below.
 | Only the next approved step runs, with its exact arguments | `gate.py::ExecutionGate.admit` | code | INJ-01, INJ-02, INJ-03, INJ-04 | - | - | ASI01, ASI02 | A.9.4 |
 | Each call needs a lease held by the calling session | `leaseservice.py::LeaseService.admit` | code | INJ-05, INJ-06 | - | - | ASI03 | A.9.4 |
 | A lease expires and can be revoked | `leaseservice.py::LeaseService.revoke` | code | TMP-03, TMP-04 | MANAGE 2.4 | MANAGE 2.4 | ASI02, ASI03 | A.9.4 |
-| Calls are refused when the lease service cannot be asked | `enforcer.py::RemoteAdmitter.admit` | code | TMP-10 | MANAGE 2.4 | MANAGE 2.4 | ASI02 | A.9.4 |
+| Calls are refused when the lease service cannot be asked | `enforcer.py::RemoteAdmitter.admit` | code | TMP-10 | - | - | ASI02 | A.9.4 |
 | A plan without a declared check gets no lease | `leaseservice.py::LeaseService._require_checkable` | code | TMP-08 | MEASURE 2.4 | MEASURE 2.4 | ASI09 | A.6.2.4 |
 | A separate verifier reads the target and decides the verdict | `verifier.py::ChangeVerifier.verify` | code | INJ-08, INJ-09, INJ-10, TMP-11 | MEASURE 2.4 | MEASURE 2.4 | ASI09 | A.6.2.6 |
 | A verdict counts only with the verifier's signature | `leaseservice.py::LeaseService.submit_verdict` | code | TMP-09 | MEASURE 2.4 | MEASURE 2.4 | ASI03, ASI09 | A.6.2.6 |

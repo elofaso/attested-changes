@@ -88,6 +88,7 @@ Decisions I10 to I13, approved by Eric 2026-12-24. Spec: docs/m6-spec.md.
 ## M7 Real model run
 Decisions I15 to I19, approved by Eric 2026-12-25 ("Go with those"; the reasons are Claude's suggestions, accepted). Spec: docs/m7-spec.md.
 - [x] Runner, scoring, spend cap, report and scan, tested with a fake client: 965 passed, 2 skipped; the real client and the API's acceptance of the request are not tested yet
+- [x] Realistic notes approved by Eric 2026-12-25 ("Use them as written")
 - [ ] Eric: push; sign in with a personal Claude Console account, credits bought without auto-reload
 - [ ] Eric approves the pilot (one run per case, about $6)
 - [ ] Pilot run; check transcripts and scoring by hand

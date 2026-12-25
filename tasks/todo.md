@@ -83,4 +83,4 @@ Decisions I10 to I13, approved by Eric 2026-12-24. Spec: docs/m6-spec.md.
 - [x] README rewrite: demo transcript and attack counts held to the code by tests/test_demo.py and test_readme.py
 - [x] docs/m6-notes.md: gaps of the commands, demo and control map
 - [x] Full tests: 871 passed, 2 skipped (.venv 3.15.2; fresh venv 3.12.12 with `.[dev]` only)
-- [ ] Recording of the demo script (ask Eric before installing a tool)
+- [x] Recording: examples/demo/demo.cast and demo.gif (asciinema 3.2.1, agg 1.9.0, installed with Eric's OK); recorded text checked in tests/test_demo.py

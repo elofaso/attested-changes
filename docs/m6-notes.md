@@ -36,6 +36,9 @@ Spec: [m6-spec.md](m6-spec.md).
   verdict lines come from the running processes.
 - **Part 3 depends on time.** Its lease lasts 3 seconds; on a machine too slow to make
   one call in that time the demo fails. It does not report a false success.
+- **The GIF itself is not tested.** A test compares `demo.cast`, the recording it is
+  rendered from, with the transcript. After a new recording someone has to render it
+  again: `agg --theme github-dark --speed 0.5 --last-frame-duration 10 demo.cast demo.gif`.
 - **SIGKILL leaves** the child processes and the temporary directory behind.
 
 ## Control map

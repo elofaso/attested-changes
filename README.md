@@ -4,7 +4,9 @@ An AI agent with permission to change infrastructure can be talked into a differ
 
 ## Demo
 
-`python examples/demo/run.py` runs three changes against a fake cloud. The agent is a script that obeys any instruction it reads, which is the worst case; no model is involved. The lease service, the target and the verifier are separate processes. This is its output, and a test fails if the two differ:
+`python examples/demo/run.py` runs three changes against a fake cloud. The agent is a script that obeys any instruction it reads, which is the worst case; no model is involved. The lease service, the target and the verifier are separate processes. The recording plays at half speed. Its text is below, and a test fails if the script, the recorded text and this block differ:
+
+![Recording of the demo: an approved change passes, an injected call is refused, and a skipped step gets a failed verdict](examples/demo/demo.gif)
 
 ```text
 attested-changes demo: a scripted agent (no model) and a fake cloud.

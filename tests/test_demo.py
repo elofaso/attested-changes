@@ -1,5 +1,6 @@
 """The demo runs, prints its transcript and fails when an outcome differs."""
 
+import json
 import os
 import re
 import signal
@@ -124,3 +125,12 @@ def test_a_signal_stops_the_demo_and_its_children(tmp_path, send, whole_group):
 def test_the_readme_holds_the_transcript():
     blocks = re.findall(r"^```text\n(.*?)^```$", (ROOT / "README.md").read_text(), re.M | re.S)
     assert TRANSCRIPT.read_text() in blocks
+
+
+def test_the_recording_holds_the_transcript_and_nothing_local():
+    header, *events = map(json.loads, (DEMO / "demo.cast").read_text().splitlines())
+    assert header.keys() == {"version", "width", "height", "timestamp", "command"}
+    assert header["command"] == "python examples/demo/run.py"
+    shown = "".join(data for _, kind, data in events if kind == "o")
+    assert shown.replace("\r\n", "\n") == TRANSCRIPT.read_text()
+    assert [data for _, kind, data in events if kind != "o"] == ["0"]  # the exit code

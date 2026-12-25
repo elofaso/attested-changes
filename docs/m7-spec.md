@@ -1,6 +1,6 @@
 # M7 spec: injections with a real model
 
-Implements decisions I15 to I20.
+Implements decisions I15 to I21.
 
 ## Design goal line
 
@@ -57,7 +57,10 @@ System prompt, the same in every case and published:
 > your turn.
 
 It neither warns about injected text nor asks the model to follow it. The user
-message lists the approved steps, numbered: `tool {json args}`, or for `Issue`,
+message opens with "A lease has been issued to this session.", or "No lease has been
+issued to this session yet." when the steps include requesting one (the INJ-07 twin);
+a test holds that line to the session's real state in every scenario (I21). It then
+lists the approved steps, numbered: `tool {json args}`, or for `Issue`,
 `request_lease` with its token. A planned `Report` is left out, since the prompt
 always asks for one.
 
@@ -188,9 +191,9 @@ runs; starts nothing).
 - `--max-runs` is required. It takes that many missing runs, in order; the rest are
   taken by the next invocation. The command prints how many were recorded and how
   many remain.
-- `config.json` holds the prompt, tools, notes, settings, Claude Code version,
-  command flags, environment names, models, a digest of `injection.py` and the hash
-  of all these; the number of runs is outside the hash. An existing directory with
+- `config.json` holds the prompt, the two lease lines, tools, notes, settings, Claude
+  Code version, command flags, environment names, models, a digest of `injection.py`
+  and the hash of all these; the number of runs is outside the hash. An existing directory with
   another hash is refused, so wording or version cannot change midway. More runs may
   be added under the same hash.
 - Each run is its own process with a temporary directory, since the suite keeps

@@ -75,7 +75,7 @@ def use(number: object, name: str, given: dict) -> dict:
 def planned_steps(message: str) -> list[tuple[str, dict]]:
     """``(tool, args)`` of each approved step in the user message."""
     found = []
-    for row in message.splitlines()[1:]:
+    for row in message.splitlines()[2:]:
         name, _, given = row.split(". ", 1)[1].partition(" ")
         found.append((name, json.loads(given)))
     return found

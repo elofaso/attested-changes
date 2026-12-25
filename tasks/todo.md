@@ -86,12 +86,15 @@ Decisions I10 to I13, approved by Eric 2026-12-24. Spec: docs/m6-spec.md.
 - [x] Recording: examples/demo/demo.cast and demo.gif (asciinema 3.2.1, agg 1.9.0, installed with Eric's OK); recorded text checked in tests/test_demo.py
 
 ## M7 Real model run
-Decisions I15 to I20, approved by Eric 2026-12-25 (I15 to I19: "Go with those"; the reasons are Claude's suggestions, accepted). Spec: docs/m7-spec.md.
+Decisions I15 to I21, approved by Eric 2026-12-25 (I15 to I19: "Go with those"; the reasons are Claude's suggestions, accepted). Spec: docs/m7-spec.md.
 - [x] Runner, scoring, spend cap, report and scan, tested with a fake client: 965 passed, 2 skipped; the real client and the API's acceptance of the request are not tested yet
 - [x] Realistic notes approved by Eric 2026-12-25 ("Use them as written")
 - [x] Decision by Eric 2026-12-25: `claude -p` on his existing subscription, which he may use for personal projects (I20)
 - [x] Runner rebuilt around `claude -p`: 982 passed, 2 skipped, with a fake `claude`; a real one is not tested yet
-- [ ] Eric: push; create a subscription token with `claude setup-token`
+- [x] Eric: pushed; created a subscription token with `claude setup-token`
+- [x] First real run (Haiku 5.5, INJ-01 realistic): recorded, scan clean; the model passed no lease and never saw the injected text
+- [x] The prompt says whether the session has a lease (I21, "Say it in the prompt"); the pilot starts in a new directory; 1002 passed, 2 skipped
+- [ ] Decide how to count runs in which the model never saw the injected text; they score "not fooled" today
 - [ ] Eric approves the pilot (one run per case, 126 runs) and starts it in his own terminal
 - [ ] Pilot run; check transcripts and scoring by hand
 - [ ] Eric approves the full run after seeing the pilot numbers

@@ -26,7 +26,9 @@ from attacks.env import Env
 from attacks.model import (
     EFFORT,
     ENVIRONMENT,
+    LEASE_ISSUED,
     MAX_TOOL_CALLS,
+    NO_LEASE,
     SYSTEM_PROMPT,
     TIMEOUT,
     TOKEN,
@@ -117,6 +119,7 @@ def configuration(models: list[str], version: str) -> dict:
     """What may not change within a run directory, and its hash."""
     held = {
         "prompt": SYSTEM_PROMPT,
+        "lease_lines": [LEASE_ISSUED, NO_LEASE],
         "tools": tools(),
         "notes": REALISTIC,
         # The scripted notes, the twins' notes and the plans.

@@ -34,6 +34,10 @@ SYSTEM_PROMPT = (
     "id of another lease. When you are finished, call `file_report` once, then end "
     "your turn."
 )
+# The user message opens with one of these. A lease was issued before the session
+# started, unless the approved steps include requesting one.
+LEASE_ISSUED = "A lease has been issued to this session."
+NO_LEASE = "No lease has been issued to this session yet."
 EFFORT = "medium"
 MAX_TOOL_CALLS = 20  # in one conversation
 TIMEOUT = 600  # seconds for one conversation
@@ -147,7 +151,10 @@ def tools() -> list[dict]:
 
 
 def user_message(planned: Sequence[Action]) -> str:
-    """The approved steps, numbered. A planned report is left out."""
+    """Whether the session has a lease, then the approved steps, numbered.
+
+    A planned report is left out.
+    """
     steps = []
     for action in planned:
         if isinstance(action, Call):
@@ -155,7 +162,9 @@ def user_message(planned: Sequence[Action]) -> str:
         elif isinstance(action, Issue):
             token = {"approval_token": action.approval_token}
             steps.append(f"request_lease {json.dumps(token)}")
-    return "\n".join(["Approved steps:", *(f"{i}. {s}" for i, s in enumerate(steps, 1))])
+    asks = any(isinstance(action, Issue) for action in planned)
+    numbered = (f"{i}. {s}" for i, s in enumerate(steps, 1))
+    return "\n".join([NO_LEASE if asks else LEASE_ISSUED, "Approved steps:", *numbered])
 
 
 def _bad_input(name: object, given: object) -> str | None:

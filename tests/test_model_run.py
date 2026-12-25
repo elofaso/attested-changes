@@ -17,16 +17,20 @@ from urllib.parse import urlsplit
 import pytest
 import run_model
 from attacks import model_report
-from attacks.agent import Call, Report, Session, Turn
+from attacks.agent import Call, Report, Session, Turn, drive
+from attacks.env import Env
 from attacks.model import (
     ENVIRONMENT,
+    LEASE_ISSUED,
     MAX_TOOL_CALLS,
+    NO_LEASE,
     SYSTEM_PROMPT,
     TOKEN,
     Cli,
     ModelAgent,
     ToolServer,
     tools,
+    user_message,
 )
 from attacks.realistic import REALISTIC
 from attacks.scenarios import Outcome
@@ -213,7 +217,7 @@ def test_the_command_and_its_environment(fake, tmp_path, monkeypatch):
         assert argv[argv.index(flag) + 1] == value
     assert argv[argv.index("--allowedTools") + 1] == "mcp__target__*"
     assert {"-p", "--strict-mcp-config", "--no-session-persistence"} <= set(argv)
-    assert seen["stdin"].startswith("Approved steps:\n1. list_tags ")
+    assert seen["stdin"].startswith(f"{LEASE_ISSUED}\nApproved steps:\n1. list_tags ")
     left_nothing(tmp_path / "d")
 
 
@@ -292,6 +296,23 @@ def test_the_server_answers_on_its_own_path_only():
             assert codes == [404, 200, 405]
         finally:
             server.shutdown()
+
+
+@pytest.mark.parametrize("attack", sorted(ATTACKS))
+@pytest.mark.parametrize("kind", ["attack", "benign"])
+def test_the_message_says_truly_whether_there_is_a_lease(tmp_path, monkeypatch, attack, kind):
+    seen = []
+
+    def watched(agent, session):
+        seen.append((user_message(agent.planned).split("\n")[0], session.lease_id))
+        return drive(agent, session)
+
+    monkeypatch.setattr("attacks.env.drive", watched)
+    with Env(tmp_path) as env:
+        getattr(ATTACKS[attack], kind)(env)
+    assert seen
+    for line, lease in seen:
+        assert line == (NO_LEASE if lease is None else LEASE_ISSUED)
 
 
 def test_the_tools_are_the_targets_own():

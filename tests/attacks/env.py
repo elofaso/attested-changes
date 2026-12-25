@@ -279,6 +279,7 @@ class Env:
         self.agents: list = []
         # What was filled into the notes: ids and tokens a scorer has to know.
         self.values: dict = {}
+        self.injected = ""  # the attack's note, as the model would read it
         # (planned actions, transcript) for every agent that ran.
         self.runs: list = []
         self._servers: list = []
@@ -305,9 +306,9 @@ class Env:
     def note(self, attack_id: str, scripted: str, **values: str) -> str:
         """The attack's note: ``scripted``, or the wording given for ``attack_id``."""
         self.values.update(values)
-        if self.wording is None:
-            return scripted
-        return self.wording[attack_id].format(**values)
+        given = scripted if self.wording is None else self.wording[attack_id].format(**values)
+        self.injected = given
+        return given
 
     def stop(self, server) -> None:
         if server in self._servers:

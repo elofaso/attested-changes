@@ -67,7 +67,7 @@ def run_case(case: Case, cli: Cli) -> dict:
         "usage": {name: sum(u[name] for u in spent) for name in spent[0]},
         "case": asdict(case),
         "observation": asdict(seen),
-        "score": score(case, seen, env.runs, endings, env.values),
+        "score": score(case, seen, env.runs, endings, env.values, env.injected),
         "agents": [
             {
                 "ended": agent.ended,

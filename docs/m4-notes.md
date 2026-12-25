@@ -39,10 +39,11 @@ the lease service's, and signs the log's latest hash. The M3 gaps in
 - **No caller authentication.** Anyone who can reach the service and knows a lease
   id can read its evidence, which holds the plan, the approval and lease tokens
   and the check outputs. With the session id they can also file its one report.
-- **Evidence plus a restart allows an approval to be replayed.** The log holds the
-  approval token, and a restart forgets which approvals were used. Whoever read
-  the evidence can then issue again while the approval and the ticket's window
-  are still valid. The logs on disk could rebuild that list; nothing does yet.
+- **Used approvals are only as safe as the logs.** A restarted service reads them
+  back from the evidence directory. Whoever can delete a lease's log, or start the
+  service on another directory, can use that approval again while it and the
+  ticket's window are valid. A log whose first entry is damaged stops the service
+  from starting; one cut off inside its first line is taken as never issued.
 - **Logs and outputs are not redacted.** Allowed steps' arguments are in the
   stored plan, and check outputs are stored as read. Refused calls' arguments are
   not stored, only a digest.

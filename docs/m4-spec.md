@@ -89,6 +89,8 @@ real client is built.
   TicketReader`, `verdict_verifier: Verifier`, `check_tools: frozenset[str]`.
   Refuse to construct (`ValueError`) if any two of the approval, service and
   verdict public keys are equal.
+- At construction, read the used approvals back from the lease logs, so a restart
+  does not free them. A log whose first entry does not verify stops the start.
 - `issue` new refusals (`IssueCode`): `NO_CHECKS`; `UNCHECKABLE_PLAN` (a check
   tool outside `check_tools`, or a `select` that does not compile);
   `TICKET_UNAVAILABLE`, `TICKET_NOT_APPROVED` (status is not `approved`),

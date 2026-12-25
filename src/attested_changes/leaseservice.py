@@ -9,9 +9,9 @@ signed by the verifier's key, which differs from the other two.
 
 Not enforced (docs/m3-notes.md, docs/m4-notes.md):
 
-* All state is in memory in one process. A restart forgets every lease, which
-  then never gets a verdict, and also which approvals were used, so an unexpired
-  approval can be used again.
+* Leases are held in memory in one process. A restart forgets them, and they
+  then never get a verdict. Used approvals are read back from the evidence logs;
+  deleting a log, or starting on another directory, frees its approval again.
 * Neither the methods nor ``leaseservice_http`` authenticate the caller. A lease
   id is all it takes to revoke or to read the evidence, approval token included;
   with the session id, to consume steps and to file the report.
@@ -63,6 +63,11 @@ _UNSEALED_ENDS = ("completed", "expired")
 def _logged(value: Any, limit: int | None = None) -> str:
     """Any caller's value as text that can always be written."""
     return str(value).encode("utf-8", "backslashreplace").decode("utf-8")[:limit]
+
+
+def _signature(token: str) -> str:
+    """Identifies an approval: a signature has one spelling (see ``signing``)."""
+    return token.partition(".")[2]
 
 
 class IssueCode(StrEnum):
@@ -142,7 +147,11 @@ class LeaseService:
         max_ttl: timedelta = timedelta(hours=1),
         approval_max_age: timedelta = timedelta(hours=24),
     ) -> None:
-        """Refuses (``ValueError``) a key used for two of approval, lease and verdict."""
+        """Refuses (``ValueError``) a key used for two of approval, lease and verdict.
+
+        Refuses (``EvidenceError``) a lease log that does not show which approval
+        it used.
+        """
         keys = (verifier, Verifier.from_signer(signer), verdict_verifier)
         if len({key.public_pem() for key in keys}) != len(keys):
             raise ValueError("approval, service and verdict keys must all differ")
@@ -158,7 +167,7 @@ class LeaseService:
         self._max_ttl = max_ttl
         self._approval_max_age = approval_max_age
         self._entries: dict[str, _Entry] = {}
-        self._used_approvals: set[str] = set()
+        self._used_approvals = {_signature(t) for t in evidence.used_approvals()}
         self._events: list[AdmitEvent | CompleteEvent] = []
         self._lock = threading.Lock()
 
@@ -215,8 +224,7 @@ class LeaseService:
         self._require_ticket(plan.ticket, now, now + ttl)
 
         # Reserve the approval before minting, so two requests cannot both use it.
-        # The signature has one spelling (see ``signing``), so it identifies it.
-        signature = approval_token.partition(".")[2]
+        signature = _signature(approval_token)
         with self._lock:
             if signature in self._used_approvals:
                 raise LeaseIssueError(IssueCode.APPROVAL_REUSED, "approval already used")

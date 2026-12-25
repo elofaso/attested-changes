@@ -33,7 +33,7 @@ Open gaps, not closed by M3 (docs/m3-notes.md):
 - [ ] No auth or TLS on the gateway-to-service hop; needs mutual auth before any real deployment
 - [ ] Credentials go to the issue caller and are bounded only by the session policy; decide who holds them
 - [ ] STS minimum is 900 s and revoke cannot recall credentials, so they can outlive the lease
-- [ ] State is in memory: a restart forgets used approvals
+- [x] A restart forgot used approvals: closed in M4, read back from the evidence logs
 ## M4 Verifier and evidence write-back
 Spec: docs/m4-spec.md. Gaps: docs/m4-notes.md.
 - [x] evidence.py: hash-chained JSONL per lease and service.jsonl, fsync before return, verify_chain and verify_anchor; tests/test_evidence.py
@@ -45,7 +45,8 @@ Spec: docs/m4-spec.md. Gaps: docs/m4-notes.md.
 - [x] leaseservice_http.py: status, evidence, ended, report and verdict routes; tests/test_leaseservice_http.py
 - [x] verifier.py: ChangeVerifier with run_once and run; verdict signed, on the ticket, then in the log; tests/test_verifier.py
 - [x] End to end: approve, issue, execute on the fake target, verify over HTTP; tests/test_end_to_end.py
-- [x] All tests pass: 570 passed, 2 skipped (the real STS and AWS reader tests)
+- [x] Used approvals survive a restart; tests/test_leaseservice.py
+- [x] All tests pass: 576 passed, 2 skipped (the real STS and AWS reader tests)
 
 Open gaps, not closed by M4 (docs/m4-notes.md):
 - [ ] No verdict unless a verifier is running; nothing starts or watches it (command-line entry point is M6)
@@ -55,7 +56,7 @@ Open gaps, not closed by M4 (docs/m4-notes.md):
 - [ ] Ticket state is read at issue only, not per call or at verification
 - [ ] The verdict describes the target when read; outliving credentials or a call in flight can change it afterwards
 - [ ] Evidence, check outputs and approval tokens are readable by any caller that knows the lease id
-- [ ] A used approval can be replayed after a restart by anyone who read it in the evidence; rebuild the used list from the logs
+- [ ] Deleting a lease's log frees its approval at the next start
 - [ ] Jira ticket adapter
 ## M5 Injection and tampering suite
 ## M6 Control map, README, demo recording

@@ -639,3 +639,59 @@ def test_completion_names_its_step(parts, scoped):
     service.complete(lease_id, decision, "returned")
     event = service.events[-1]
     assert (event.lease_id, event.step_index, event.step_id) == (lease_id, 0, "stop")
+
+
+def restarted(service, clock):
+    """A new service with the same keys, on the evidence the first one left."""
+    return LeaseService(
+        service._registry,
+        service._verifier,
+        service._signer,
+        service._minter,
+        clock,
+        evidence=EvidenceStore(service._evidence.directory),
+        tickets=service._tickets,
+        verdict_verifier=service._verdicts,
+        check_tools=service._check_tools,
+    )
+
+
+def test_a_used_approval_stays_used_after_a_restart(parts, scoped, clock):
+    service, approver, _ = parts
+    token = token_for(scoped, approver)
+    service.issue(token, "session-1", TTL)
+    again = restarted(service, clock)
+    refused(again, token, IssueCode.APPROVAL_REUSED)
+    clock.advance(seconds=1)
+    again.issue(token_for(scoped, approver, clock()), "session-1", TTL)
+
+
+def test_a_failed_mint_leaves_the_approval_unused_after_a_restart(clock, scoped):
+    service, approver, _ = make_service(clock, scoped, minter=FailingSts(MintError("denied")))
+    token = token_for(scoped, approver)
+    refused(service, token, IssueCode.MINT_FAILED)
+    refused(restarted(service, clock), token, IssueCode.MINT_FAILED)  # not APPROVAL_REUSED
+
+
+def test_a_log_damaged_after_the_first_entry_still_counts(parts, scoped, clock):
+    service, approver, _ = parts
+    token = token_for(scoped, approver)
+    lease_id = service.issue(token, "session-1", TTL).lease.lease_id
+    with service._evidence.path(lease_id).open("ab") as file:
+        file.write(b'{"seq": 1, "ty')
+    refused(restarted(service, clock), token, IssueCode.APPROVAL_REUSED)
+
+
+def test_a_damaged_first_entry_stops_the_start(parts, scoped, clock):
+    service = parts[0]
+    path = service._evidence.path(issue(parts, scoped))
+    path.write_bytes(path.read_bytes().replace(b"approval_token", b"approval_tokem"))
+    with pytest.raises(EvidenceError, match=path.name):
+        restarted(service, clock)
+
+
+@pytest.mark.parametrize("left", [b"", b'{"data":{"approval_to'])
+def test_an_unfinished_first_entry_was_never_issued(parts, scoped, clock, left):
+    service, approver, _ = parts
+    service._evidence.path("0" * 32).write_bytes(left)
+    restarted(service, clock).issue(token_for(scoped, approver), "session-1", TTL)

@@ -88,14 +88,14 @@ def _read(path: Path) -> tuple[tuple[Entry, ...], int]:
     *lines, rest = data.split(b"\n")
     if rest:
         raise EvidenceError(f"entry {len(lines)}: incomplete line")
-    entries = []
-    for seq, line in enumerate(lines):
-        try:
-            found = json.loads(line.decode("utf-8"), object_pairs_hook=_unique_keys)
-            entries.append(Entry.from_dict(found))
-        except (ValueError, RecursionError, EvidenceError) as exc:
-            raise EvidenceError(f"entry {seq}: not readable: {type(exc).__name__}") from exc
-    return tuple(entries), len(data)
+    return tuple(_parse(line, seq) for seq, line in enumerate(lines)), len(data)
+
+
+def _parse(line: bytes, seq: int) -> Entry:
+    try:
+        return Entry.from_dict(json.loads(line.decode("utf-8"), object_pairs_hook=_unique_keys))
+    except (ValueError, RecursionError, EvidenceError) as exc:
+        raise EvidenceError(f"entry {seq}: not readable: {type(exc).__name__}") from exc
 
 
 def verify_chain(entries: Sequence[Entry], name: str) -> None:
@@ -251,3 +251,47 @@ class EvidenceStore:
     def read(self, lease_id: str) -> tuple[Entry, ...]:
         """The entries as they are on disk; the chain is not verified here."""
         return _read(self.path(lease_id))[0]
+
+    def used_approvals(self) -> set[str]:
+        """The approval token of every lease that was issued, for a restarted service.
+
+        Only the first entry has to verify, so a log damaged later still counts.
+        Left out: a log whose first line was never finished, because nothing was
+        issued before that write returned, and an intact log that says the mint
+        failed. Refuses (``EvidenceError``) a first entry that does not verify.
+        """
+        found = set()
+        for path in self.directory.glob("*.jsonl"):
+            name = path.stem
+            if not _LEASE_ID_RE.fullmatch(name):
+                continue
+            try:
+                with path.open("rb") as file:
+                    line = file.readline()
+            except OSError as exc:
+                raise EvidenceError(f"{path.name}: {type(exc).__name__}") from exc
+            if not line.endswith(b"\n"):
+                continue
+            try:
+                first = _parse(line, 0)
+                verify_chain([first], name)
+                token = first.data.get("approval_token")
+                if first.type != "issued" or type(token) is not str:
+                    raise EvidenceError("entry 0: is not an 'issued' entry")
+            except EvidenceError as exc:
+                raise EvidenceError(f"{path.name}: {exc}") from exc
+            if not self._mint_failed(name):
+                found.add(token)
+        return found
+
+    def _mint_failed(self, lease_id: str) -> bool:
+        try:
+            entries = self.read(lease_id)
+            verify_chain(entries, lease_id)
+        except EvidenceError:
+            return False
+        return (
+            len(entries) == 2
+            and entries[1].type == "ended"
+            and entries[1].data == {"reason": "mint_failed"}
+        )

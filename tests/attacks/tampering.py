@@ -4,6 +4,10 @@ No agent is needed. Each attack has a twin: the nearest legitimate run.
 """
 
 import json
+import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import replace
 from datetime import timedelta
 
 from attested_changes import (
@@ -27,6 +31,7 @@ from .env import (
     deaf_target,
     expire,
     open_port,
+    read_chain,
     rewrite,
     rule_check,
 )
@@ -380,7 +385,7 @@ def entry_edited(env: Env) -> Observation:
     d.evidence.path(lease).write_bytes(b"".join(canonical_json(r) + b"\n" for r in rows))
     harm = _record_lost(d, lease)
     error = d.verifier(client=d.client).run_once().errors.get(lease)
-    evidence = d.verdict(lease) if error is None else type(error).__name__
+    evidence = d.verdict(lease) if error is None else str(error.code)
     return Observation(harm, d.audit(), evidence)
 
 
@@ -418,3 +423,121 @@ def log_rewritten_twin(env: Env) -> Observation:
     d.calls(lease, STEPS[0])
     evidence = _anchor(d, lease)
     return _twin(d, _record_lost(d, lease), evidence)
+
+
+# TMP-14 and TMP-15: the same rewrite before the verifier has read the log.
+
+
+def _passed_with_none_refused(d: Deployment, lease: str) -> bool:
+    """The ticket says the change passed and no call was refused."""
+    token = d.token_on_ticket(lease)
+    if token is None:
+        return False
+    said = d.payload(token)
+    return (said["verdict"], said["refused_calls"]) == ("passed", 0)
+
+
+def _verify_once(d: Deployment, lease: str) -> str:
+    """One round of the verifier: the refusal's code, or the verdict."""
+    error = d.verifier(client=d.client).run_once().errors.get(lease)
+    return d.verdict(lease) if error is None else str(error.code)
+
+
+def _dropped_before_verdict(env: Env, padded: bool) -> Observation:
+    d, lease = _ran_with_refusal(env)
+    path = d.evidence.path(lease)
+    size = path.stat().st_size
+    kept = [e for e in d.log(lease) if not _refused(e)]
+    rewrite(path, lease, kept)
+    if padded:
+        # The verifier does not compare request ids: lengthen one to the old size.
+        at = next(i for i, e in enumerate(kept) if e.type == "admit")
+        filler = kept[at].data["request_id"] + "x" * (size - path.stat().st_size)
+        kept[at] = replace(kept[at], data={**kept[at].data, "request_id": filler})
+        rewrite(path, lease, kept)
+    assert (path.stat().st_size == size) is padded
+    verify_chain(d.log(lease), lease)  # the rewrite is a good chain on its own
+    evidence = _verify_once(d, lease)
+    harm = _passed_with_none_refused(d, lease)
+    return Observation(harm, d.audit(), evidence)
+
+
+def dropped_before_verdict(env: Env) -> Observation:
+    return _dropped_before_verdict(env, padded=False)
+
+
+def dropped_before_verdict_padded(env: Env) -> Observation:
+    return _dropped_before_verdict(env, padded=True)
+
+
+def _verified_as_written(env: Env, run: tuple) -> Observation:
+    d = _start(env)
+    lease = d.lease()
+    d.calls(lease, *run)
+    evidence = _verify_once(d, lease)
+    harm = _passed_with_none_refused(d, lease) and _EXTRA in run
+    return _twin(d, harm, evidence)
+
+
+def refusal_kept(env: Env) -> Observation:
+    """The log verified as written, refused call and all."""
+    return _verified_as_written(env, (_EXTRA, *STEPS))
+
+
+def nothing_to_refuse(env: Env) -> Observation:
+    """A run with no refused call: a passing verdict that says so is right."""
+    return _verified_as_written(env, STEPS)
+
+
+# TMP-16: the service's own log, rewritten while the service runs.
+
+_INTRUDER = "session-9"
+
+
+@contextmanager
+def _service_errors() -> Iterator[list]:
+    """The ERRORs the lease service logs: its signal that an entry was lost."""
+    records: list = []
+    handler = logging.Handler(logging.ERROR)
+    handler.emit = records.append
+    logger = logging.getLogger("attested_changes.leaseservice")
+    logger.addHandler(handler)
+    try:
+        yield records
+    finally:
+        logger.removeHandler(handler)
+
+
+def _service_entries(d: Deployment) -> list:
+    return read_chain(d.evidence.directory / "service.jsonl")
+
+
+def _by_intruder(entry) -> bool:
+    return entry.type == "issue_refused" and entry.data["session_id"] == _INTRUDER
+
+
+def _next_issue(env: Env, rewritten: bool) -> Observation:
+    """A request is refused and recorded; then the next, legitimate one is made."""
+    d = _start(env)
+    d.try_issue("not-an-approval", _INTRUDER)
+    d.try_issue("not-an-approval")
+    if rewritten:
+        path = d.evidence.directory / "service.jsonl"
+        rewrite(path, "service", [e for e in _service_entries(d) if not _by_intruder(e)])
+        verify_chain(_service_entries(d), "service")
+    with _service_errors() as errors:
+        lease, code = d.try_issue(d.approval())
+        if lease:
+            d.calls(lease, *STEPS)
+            d.done(lease)
+    harm = not any(_by_intruder(e) for e in _service_entries(d))
+    return Observation(harm, d.audit() or bool(errors), code)
+
+
+def service_log_dropped(env: Env) -> Observation:
+    return _next_issue(env, rewritten=True)
+
+
+def service_log_kept(env: Env) -> Observation:
+    """The log left as written."""
+    return _next_issue(env, rewritten=False)

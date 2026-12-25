@@ -1,6 +1,7 @@
 import json
+import logging
 import os
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -8,6 +9,7 @@ from attested_changes import (
     AdmitEvent,
     CallContext,
     CompleteEvent,
+    Entry,
     EvidenceError,
     EvidenceLog,
     EvidenceStore,
@@ -581,6 +583,68 @@ def test_refused_args_are_not_logged(parts, scoped):
     assert types(service, lease_id) == ["issued", "admit", "admit"]
     assert service.status(lease_id)["state"] == "active"
     assert b"unknown_lease" in (directory / "service.jsonl").read_bytes()
+
+
+def shorter_chain(path):
+    path.unlink()
+    EvidenceLog(path, "service").append("issue_refused", {"code": "X"}, T0)
+
+
+def same_size_chain(path):
+    """The entries with one code respelled: the chain holds and so does the size."""
+    entries = [Entry.from_dict(json.loads(row)) for row in path.read_bytes().splitlines()]
+    size = path.stat().st_size
+    path.unlink()
+    log = EvidenceLog(path, "service")
+    for entry in entries:
+        data = dict(entry.data)
+        if "code" in data:
+            data["code"] = data["code"].lower()
+        log.append(entry.type, data, datetime.fromisoformat(entry.time))
+    assert path.stat().st_size == size
+
+
+@pytest.mark.parametrize(
+    "change",
+    [shorter_chain, same_size_chain, lambda path: path.unlink()],
+    ids=["shorter", "same", "deleted"],
+)
+def test_a_changed_service_log_stops_issue_until_restored(
+    clock, scoped, tmp_path, caplog, change
+):
+    service, approver, sts = make_service(clock, scoped, evidence=EvidenceStore(tmp_path))
+    running = service.issue(token_for(scoped, approver), "session-1", TTL).lease.lease_id
+    for _ in range(2):
+        refused(service, "not-an-approval", IssueCode.BAD_APPROVAL)
+    path = tmp_path / "service.jsonl"
+    original = path.read_bytes()
+    change(path)
+    changed = path.read_bytes() if path.exists() else None
+    token = token_for(scoped, approver, T0 + timedelta(seconds=1))
+    clock.advance(seconds=1)
+    mints = len(sts.calls)
+
+    refused(service, token, IssueCode.EVIDENCE_UNAVAILABLE, session="secret-session")
+    decision = service.admit("secret-lease", "secret-session", "host.delete", {"a": "secret"})
+    assert decision.code is RefusalCode.NO_LEASE
+    assert len(sts.calls) == mints
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert [r.name for r in errors] == ["attested_changes.leaseservice"] * 2
+    assert "issue_refused" in errors[0].getMessage()
+    assert "unknown_lease" in errors[1].getMessage()
+    assert all(r.exc_info is None for r in errors)
+    assert "secret" not in caplog.text and token not in caplog.text
+    assert (path.read_bytes() if path.exists() else None) == changed  # nothing appended
+    assert service.admit(running, "session-1", STEPS[0], HOST).allowed
+
+    path.write_bytes(original)
+    service.issue(token, "session-1", TTL)
+
+
+def test_a_service_log_that_appeared_stops_issue(clock, scoped, tmp_path):
+    service, approver, _ = make_service(clock, scoped, evidence=EvidenceStore(tmp_path))
+    (tmp_path / "service.jsonl").write_bytes(b"")
+    refused(service, token_for(scoped, approver), IssueCode.EVIDENCE_UNAVAILABLE)
 
 
 @pytest.mark.parametrize("reason", ["completed", "step_error", "revoked", "expired"])

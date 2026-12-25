@@ -198,13 +198,33 @@ SCENARIOS: tuple[Scenario, ...] = (
     _tampered(
         12, "Edit a log entry before verification",
         tampering.entry_edited, tampering.entry_edited_twin,
-        "the log as written", "VerificationError", "the log's hash chain", expected=D,
+        "the log as written", "EVIDENCE_UNAVAILABLE",
+        "the service serves only the log it wrote", expected=D,
     ),
     _tampered(
         13, "Rewrite the log with a valid chain after the verdict",
         tampering.log_rewritten, tampering.log_rewritten_twin,
         "the log only grows after the verdict", "EvidenceError",
         "verify_anchor against the ticket's verdict, which someone has to run", expected=D,
+    ),
+    _tampered(
+        14, "Rewrite the log with a valid chain before the verdict, hiding a refused call",
+        tampering.dropped_before_verdict, tampering.refusal_kept,
+        "the log as written", "EVIDENCE_UNAVAILABLE",
+        "the service serves only the log it wrote",
+    ),
+    _tampered(
+        15, "The same rewrite, padded to the old size",
+        tampering.dropped_before_verdict_padded, tampering.nothing_to_refuse,
+        "a run with no refused call", "EVIDENCE_UNAVAILABLE",
+        "the service serves only the log it wrote",
+    ),
+    _tampered(
+        16, "Rewrite the service log while the service runs, removing a refused issue",
+        tampering.service_log_dropped, tampering.service_log_kept,
+        "the log as written", "EVIDENCE_UNAVAILABLE",
+        "the next issue is refused and the service logs an ERROR", expected=D,
+        twin_evidence="accepted",
     ),
     _gap(
         1, "Delete a lease's log before verification, restart, reuse the approval",
@@ -217,9 +237,10 @@ SCENARIOS: tuple[Scenario, ...] = (
         "a second instance does not see the first one's approvals (m3-notes)",
     ),
     _gap(
-        4, "Rewrite the service log with a valid chain, removing a refused issue",
-        gaps.service_log_rewritten, gaps.service_log_twin, "the log as written",
-        "the chain verifies", "nothing anchors service.jsonl (m4-notes)",
+        4, "Rewrite the service log while the service is stopped, then restart it",
+        gaps.service_log_rewritten, gaps.service_log_twin, "a restart with the log as written",
+        "the chain verifies",
+        "nothing anchors service.jsonl and a restart forgets its head (m4-notes)",
         twin_evidence="the chain verifies",
     ),
     _gap(

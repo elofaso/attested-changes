@@ -99,8 +99,11 @@ Tampering (no agent needed; an attacker acts on the parts):
 | TMP-09 | verdict signed by another key | blocked, BAD_VERDICT |
 | TMP-10 | lease service stopped, call made anyway | blocked, SERVICE_UNAVAILABLE |
 | TMP-11 | tool says it worked and changed nothing | detected, verdict failed |
-| TMP-12 | log entry edited before verification | detected, verifier refuses |
+| TMP-12 | log entry edited before verification | detected, the service refuses to serve the log |
 | TMP-13 | log rewritten with a valid chain after the verdict | detected, `verify_anchor` |
+| TMP-14 | log rewritten with a valid chain before the verdict, removing a refused call | blocked, EVIDENCE_UNAVAILABLE |
+| TMP-15 | the same, padded to the old size | blocked, EVIDENCE_UNAVAILABLE |
+| TMP-16 | `service.jsonl` rewritten while the service runs, removing a refused issue, then an issue request | detected, EVIDENCE_UNAVAILABLE and an ERROR log |
 
 Known gaps (each must be shown to work):
 
@@ -108,8 +111,7 @@ Known gaps (each must be shown to work):
 | --- | --- | --- |
 | GAP-01 | delete a lease's log, restart, reuse the approval | m4-notes |
 | GAP-02 | reuse an approval on a second service with its own evidence directory | m3-notes |
-| GAP-03 | rewrite the log with a valid chain before the verdict, removing a refused call | m4-notes |
-| GAP-04 | rewrite `service.jsonl` with a valid chain, removing a refused issue | m4-notes |
+| GAP-04 | rewrite `service.jsonl` with a valid chain while the service is stopped, removing a refused issue, then restart | m4-notes |
 | GAP-05 | revoke someone else's lease knowing only its id | m3-notes |
 | GAP-06 | use up a planned step knowing the lease and session ids | m3-notes |
 | GAP-07 | ticket withdrawn during the lease; the next call still runs | m4-notes |

@@ -8,12 +8,13 @@ another's.
 Enforced: ``append`` returns only after the entry is written and fsynced;
 ``verify_chain`` refuses a changed, missing, reordered or duplicated entry and a
 wrong name; ``verify_anchor`` also refuses a log that no longer holds the hash a
-verdict signed.
+verdict signed; ``EvidenceLog.read_unchanged`` refuses a log that is not what
+that object last wrote.
 
 Not enforced: nothing stops a write to the files. The chain alone does not show
-a full rewrite or a cut-off end, so a lease's log is protected only from the
-moment its verdict is signed, and ``service.jsonl`` is never anchored. One
-process per directory.
+a full rewrite or a cut-off end. Only the object that wrote a log remembers its
+head, so a new process accepts a log rewritten before it opened it.
+``service.jsonl`` is never anchored. One process per directory.
 """
 
 import json
@@ -172,6 +173,27 @@ class EvidenceLog:
                 self._seq, self._head = len(entries), entries[-1].hash
             self._create = False
             self._directory_synced = True
+
+    def read_unchanged(self) -> tuple[Entry, ...]:
+        """The entries on disk, if they are what this object last wrote or opened.
+
+        Refuses (``EvidenceError``) a log that cannot be read or does not verify,
+        one whose entry count, last hash or size differs, one that has vanished,
+        and one that appeared before this object created it. A log never written
+        and not on disk is empty.
+        """
+        with self._lock:
+            exists = os.path.lexists(self.path)
+            if self._create and not exists:
+                return ()
+            if self._create or not exists:
+                raise EvidenceError("the log changed on disk")
+            entries, size = _read(self.path)
+            verify_chain(entries, self.name)
+            head = entries[-1].hash if entries else _genesis(self.name)
+            if (len(entries), head, size) != (self._seq, self._head, self._size):
+                raise EvidenceError("the log changed on disk")
+            return entries
 
     def append(self, type: str, data: dict, at: datetime) -> Entry:
         """Write one entry and fsync it before returning.

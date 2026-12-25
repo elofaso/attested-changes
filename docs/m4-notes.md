@@ -10,14 +10,34 @@ the lease service's, and signs the log's latest hash. The M3 gaps in
 
 - **No verdict without a running verifier.** Nothing starts it, watches it or
   complains that it is missing. An ended lease reads `not verified` until then.
-- **The log is unprotected until verification.** Whoever can write the directory
-  can rewrite a chain consistently or cut its end off, and the verifier will sign
-  what it finds. It checks the approval and lease signatures, but the admit,
-  completion and end entries are the lease service's word only.
+- **The log files are unprotected.** Whoever can write the directory can change
+  or delete them. The running service remembers each log's length, last hash and
+  size. It serves a lease's log, and accepts a verdict over it, only while the
+  file still matches, so the verifier signs nothing over a changed one. It cannot
+  restore a file. The verifier checks the approval and lease signatures, but the
+  admit, completion and end entries are the lease service's word only.
+- **A log can be rewritten after the verifier has read it.** The verdict on the
+  ticket is then true of the log as it was. The service refuses it, so it says
+  `not verified`, but the ticket keeps it.
+- **A restart forgets the service log's head.** A `service.jsonl` rewritten while
+  the service is stopped is accepted.
+- **A changed service log stops new leases, not running ones.** Until the original
+  file is back, no lease is issued. Refused issues and unknown-lease calls are
+  still refused but are not recorded. Each is reported only as an ERROR from the
+  `attested_changes.leaseservice` logger, and nothing here watches it. Those
+  entries are lost. A change shows only at the next issue, refused issue or
+  unknown-lease call.
+- **Issue does not test that the service log can be written.** If the file reads
+  back as written but an append fails (its permissions, say), leases still issue
+  and the lost refusals show only as ERRORs.
+- **The whole service log is read** on each issue, refused issue and unknown-lease
+  call, so the cost grows with its size. For an unknown-lease call it is read under
+  the service's one lock, so a large log delays running leases too.
 - **Only the signed part is anchored.** Entries after a verdict's `log_count`
-  (later refused calls, a late report, the `verdict` entry) and all of
-  `service.jsonl` rest on the chain alone. Anchoring also depends on someone
-  running `verify_anchor` against the ticket's copy; nothing does so on its own.
+  (later refused calls, a late report, the `verdict` entry) are checked only by
+  the running service, and `service.jsonl` likewise. After a restart they rest on
+  the chain alone. Anchoring also depends on someone running `verify_anchor`
+  against the ticket's copy; nothing does so on its own.
 - **A restart orphans leases.** Their logs stay readable on disk, but the service
   no longer serves them and they never get a verdict.
 - **A failing disk can leave a lease without a verdict.** If the `ended` entry
@@ -60,4 +80,5 @@ the lease service's, and signs the log's latest hash. The M3 gaps in
   operations; whether its role can do more is the deployment's IAM policy.
 - **The two read lists are configured separately.** If `check_tools` names a tool
   the verifier's reader lacks, the lease issues and the verdict is `inconclusive`.
-- **One lock covers every lease's disk writes**, so a slow disk delays them all.
+- **One lock covers every lease's disk reads and writes**, so a slow disk delays
+  them all.

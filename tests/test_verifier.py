@@ -17,8 +17,10 @@ from attested_changes import (
     VerificationError,
     Verifier,
     approve,
+    canonical_json,
     plan_hash,
     verify_anchor,
+    verify_chain,
 )
 from conftest import GROUP, STEPS, T0, World, scope_dict, target_plan_dict
 
@@ -390,9 +392,54 @@ def test_broken_chain_gets_no_verdict(world):
     world.run(lease_id)
     path = world.evidence.path(lease_id)
     path.write_bytes(path.read_bytes().replace(b'"returned"', b'"error"', 1))
-    report = world.verifier().run_once()
+    # The service refuses this file; hand it over anyway to test the verifier's check.
+    client = Wrapped(world.service, evidence=world.evidence.read)
+    report = world.verifier(client=client).run_once()
     assert isinstance(report.errors[lease_id], VerificationError)
     assert world.tickets.get_verdict("CHG-0001", lease_id) is None
+
+
+def shorter(tmp_path, lease_id, entries):
+    """A valid chain without the refused call."""
+    kept = [e for e in entries if e.type != "admit" or e.data["decision"]["allowed"]]
+    return rechain(tmp_path, lease_id, entries, lambda _: kept)
+
+
+def same_size(tmp_path, lease_id, entries):
+    """The same, with an allowed call's request id lengthened to make up the bytes."""
+
+    def size(chain):
+        return sum(len(canonical_json(e.to_dict())) + 1 for e in chain)
+
+    short = shorter(tmp_path / "a", lease_id, entries)
+    index = next(i for i, e in enumerate(short) if e.type == "admit")
+    padding = "x" * (size(entries) - size(short))
+    return rechain(
+        tmp_path / "b", lease_id, short, lambda e: with_data(e, index, request_id=padding)
+    )
+
+
+@pytest.mark.parametrize("change", [shorter, same_size, None], ids=["shorter", "same", "deleted"])
+def test_a_log_changed_on_disk_gets_no_verdict(world, tmp_path, change):
+    lease_id = world.issue()
+    assert not world.service.admit(lease_id, "session-1", "reboot", {}).allowed
+    world.run(lease_id)
+    path = world.evidence.path(lease_id)
+    original = path.read_bytes()
+    if change is None:
+        path.unlink()
+    else:
+        entries = change(tmp_path, lease_id, world.service.evidence(lease_id))
+        verify_chain(entries, lease_id)
+        path.write_bytes(b"".join(canonical_json(e.to_dict()) + b"\n" for e in entries))
+        assert (len(path.read_bytes()) == len(original)) is (change is same_size)
+    report = world.verifier().run_once()
+    assert report.errors[lease_id].code == "EVIDENCE_UNAVAILABLE"
+    assert report.results == ()
+    assert world.tickets.get_verdict("CHG-0001", lease_id) is None
+    assert world.service.status(lease_id)["verdict"] == "not verified"
+    path.write_bytes(original)
+    assert world.verifier().run_once().errors == {}
 
 
 @pytest.mark.parametrize("field, value", [("tool", "other"), ("session_id", "session-2")])

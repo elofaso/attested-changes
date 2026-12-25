@@ -196,6 +196,45 @@ def test_file_changed_under_the_log_is_refused(tmp_path):
         log.append("admit", {}, T0)
 
 
+def test_reading_back_returns_what_was_written(tmp_path):
+    log = EvidenceStore(tmp_path).create(LEASE)
+    assert log.read_unchanged() == ()
+    first = log.append("admit", {"n": 0}, T0)
+    assert log.read_unchanged() == (first,)
+    assert EvidenceLog(log.path, LEASE).read_unchanged() == (first,)
+
+
+def shorter(path):
+    path.unlink()
+    EvidenceLog(path, LEASE).append("admit", {"n": 0}, T0)
+
+
+def same_size(path):
+    size = path.stat().st_size
+    path.unlink()
+    log = EvidenceLog(path, LEASE)
+    log.append("admit", {"n": 7}, T0)
+    log.append("admit", {"n": 1}, T0)
+    assert path.stat().st_size == size
+
+
+@pytest.mark.parametrize("change", [shorter, same_size, lambda path: path.unlink()])
+def test_reading_back_refuses_another_log(tmp_path, change):
+    log = EvidenceStore(tmp_path).create(LEASE)
+    log.append("admit", {"n": 0}, T0)
+    log.append("admit", {"n": 1}, T0)
+    change(log.path)
+    with pytest.raises(EvidenceError, match="changed on disk"):
+        log.read_unchanged()
+
+
+def test_reading_back_refuses_a_file_it_did_not_create(tmp_path):
+    log = EvidenceStore(tmp_path).create(LEASE)
+    log.path.write_bytes(b"")
+    with pytest.raises(EvidenceError, match="changed on disk"):
+        log.read_unchanged()
+
+
 def test_new_log_is_created_exclusively(tmp_path):
     store = EvidenceStore(tmp_path)
     log = store.create(LEASE)

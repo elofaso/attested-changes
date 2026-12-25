@@ -50,7 +50,7 @@ Spec: docs/m4-spec.md. Gaps: docs/m4-notes.md.
 
 Open gaps, not closed by M4 (docs/m4-notes.md):
 - [ ] No verdict unless a verifier is running; nothing starts or watches it (command-line entry point is M6)
-- [ ] A lease's log is unprotected until its verdict is signed; service.jsonl is never anchored
+- [ ] Log files are unprotected: the running service now refuses a changed one, but a restart forgets each head and service.jsonl is never anchored
 - [ ] A restart orphans leases: their logs stay readable but get no verdict
 - [ ] A lease whose end cannot be written to the log never gets a verdict
 - [ ] Ticket state is read at issue only, not per call or at verification
@@ -68,10 +68,10 @@ Spec: docs/m5-spec.md. Gaps: docs/m5-notes.md.
 - [x] tests/attacks/scenarios.py, results.py, tests/write_results.py: table, one outcome rule, generated docs/results.md with drift test (I9); tests/test_attacks.py::test_results_document_is_current
 - [x] .github/workflows/tests.yml: Python 3.12 and 3.15, read-only, no secrets (not run on GitHub yet)
 - [x] All tests pass: 698 passed, 2 skipped (.venv 3.15.2; fresh venvs 3.12.12 and 3.15.2 with `.[dev]` only)
-- [ ] GAP-03, 05, 06 and 12 behave differently from the spec's table and are not in it; decide what the table should say (docs/m5-notes.md)
+- [ ] GAP-05, 06 and 12 behave differently from the spec's table and are not in it; decide what the table should say (docs/m5-notes.md)
 
 Open gaps, not closed by M5 (docs/m5-notes.md):
 - [ ] No real model, ContextForge gateway, AWS or STS is run
-- [ ] After service.jsonl is replaced, the running service appends no more service events and raises nothing
-- [ ] The verifier writes the ticket's verdict before the service accepts it, so a refused verdict stays on the ticket as `passed` (GAP-03)
+- [x] Replaced service.jsonl: the running service refuses to issue and logs an ERROR per lost entry until the file is restored; TMP-16
+- [x] Log rewritten before the verdict (GAP-03): the service serves only the log it wrote, so no verdict is signed; TMP-14, TMP-15. A rewrite after the verifier's read still leaves the verdict on the ticket (m4-notes)
 ## M6 Control map, README, demo recording

@@ -5,7 +5,10 @@ registered plan with at least one check, whose ticket is approved and in its
 window; one gate per lease, so a step is consumed once however many callers ask;
 an admitted call is on disk in the evidence log before it is allowed (I3);
 credentials are minted only while issuing a lease; a verdict is accepted only if
-signed by the verifier's key, which differs from the other two.
+signed by the verifier's key, which differs from the other two; a lease's log is
+served, and a verdict accepted over it, only while it is what this process wrote;
+no lease is issued while the service log is not what this process wrote or
+opened.
 
 Not enforced (docs/m3-notes.md, docs/m4-notes.md):
 
@@ -16,12 +19,17 @@ Not enforced (docs/m3-notes.md, docs/m4-notes.md):
   id is all it takes to revoke or to read the evidence, approval token included;
   with the session id, to consume steps and to file the report.
 * The ticket is read at issue only, not on each call.
+* A restart forgets each log's head, so a service log rewritten while the service
+  was stopped is accepted.
+* Issue does not test that the service log can be written. A refusal that cannot
+  be recorded still refuses, and is reported as an ERROR to the module's logger.
 * Credentials go to whoever called ``issue``. Used directly against the target
   they are bounded by the session policy only, not by the steps or their order.
 * Revoking seals the gate; it cannot recall credentials. STS grants at least 900
   seconds, so credentials outlive a shorter lease.
 """
 
+import logging
 import math
 import threading
 import uuid
@@ -43,13 +51,14 @@ from .credentials.aws_sts import (
 )
 from .credentials.scope import session_name, session_policy
 from .enforcer import AdmitEvent, CompleteEvent, PlanRegistry
-from .evidence import Entry, EvidenceLog, EvidenceStore, verify_chain
+from .evidence import Entry, EvidenceLog, EvidenceStore
 from .gate import Decision, ExecutionGate, RefusalCode, admit_without_lease, utc_now
 from .hashing import plan_hash
 from .lease import Lease
 from .signing import Signer, Verifier
 from .tickets import TicketReader, TicketRecord
 
+_LOG = logging.getLogger(__name__)
 # Allowance for an approver's clock running ahead of the service's.
 _CLOCK_SKEW = timedelta(seconds=60)
 _OUTCOMES = ("returned", "error")
@@ -174,15 +183,17 @@ class LeaseService:
     def issue(self, approval_token: str, session_id: str, ttl: timedelta) -> IssuedLease:
         """Issue one lease for one approval, or raise ``LeaseIssueError``.
 
-        Refuses: a token that is not a valid approval, is dated in the future or
-        names another ticket than its plan (``BAD_APPROVAL``); an old approval;
-        an unregistered plan; a ttl that is not positive or an empty session id
-        (``BAD_REQUEST``) or is over ``max_ttl``; a plan with no checks, or with
-        a check that could not be run; a ticket that cannot be read, is not
-        ``approved`` or whose window does not hold the whole lease; a used
-        approval; scope ids other than the plan's; scopes with no minter; a
-        failed mint; an evidence log that cannot be written. A refusal stores no
-        lease, leaves the approval unused and is logged if it can be.
+        Refuses, before reading the approval, a service log that is not what this
+        service wrote or opened (``EVIDENCE_UNAVAILABLE``). Then: a token that is
+        not a valid approval, is dated in the future or names another ticket than
+        its plan (``BAD_APPROVAL``); an old approval; an unregistered plan; a ttl
+        that is not positive or an empty session id (``BAD_REQUEST``) or is over
+        ``max_ttl``; a plan with no checks, or with a check that could not be run;
+        a ticket that cannot be read, is not ``approved`` or whose window does not
+        hold the whole lease; a used approval; scope ids other than the plan's;
+        scopes with no minter; a failed mint; an evidence log that cannot be
+        written. A refusal stores no lease, leaves the approval unused and is
+        logged if it can be.
         """
         try:
             return self._issue(approval_token, session_id, ttl)
@@ -198,6 +209,12 @@ class LeaseService:
             raise
 
     def _issue(self, approval_token: str, session_id: str, ttl: timedelta) -> IssuedLease:
+        try:
+            self._evidence.service.read_unchanged()
+        except Exception as exc:  # fail closed: a refusal could not be recorded
+            raise LeaseIssueError(
+                IssueCode.EVIDENCE_UNAVAILABLE, f"service log: {type(exc).__name__}: {exc}"
+            ) from exc
         try:
             approval = verify_approval(approval_token, self._verifier)
         except Exception as exc:  # fail closed
@@ -453,10 +470,13 @@ class LeaseService:
             return [e.lease.lease_id for e in sorted(found, key=lambda e: e.ended_at)]
 
     def evidence(self, lease_id: str) -> tuple[Entry, ...]:
-        """The lease's log as it is on disk, not verified here."""
+        """The lease's log from disk.
+
+        Refuses (``LeaseServiceError``) an unknown lease, and a log that is not
+        what this service wrote (``EVIDENCE_UNAVAILABLE``).
+        """
         with self._lock:
-            self._find(lease_id)
-            return self._read(lease_id)
+            return self._read(self._find(lease_id))
 
     def status(self, lease_id: str) -> dict:
         """``{state, reason, verdict}``; ``not verified`` until a verdict is accepted."""
@@ -473,7 +493,8 @@ class LeaseService:
 
         Refuses (``LeaseServiceError``) a token not signed by the verdict key,
         one for another lease, plan or ticket, a lease that has not ended or
-        already has a verdict, a ``log_head`` that is not in the log at
+        already has a verdict, a log that is not what this service wrote, a
+        ``log_head`` that is not in the log at
         ``log_count`` or does not cover the end, and outputs that differ from
         the signed digests. Entries after ``log_count`` are allowed, so that
         refused calls cannot keep a verdict out.
@@ -496,9 +517,8 @@ class LeaseService:
                 raise LeaseServiceError("the lease has not ended", "NOT_ENDED")
             if entry.verdict is not None:
                 raise LeaseServiceError("the lease already has a verdict", "VERDICT_EXISTS")
-            entries = self._read(lease_id)
+            entries = self._read(entry)
             try:
-                verify_chain(entries, lease_id)
                 count = payload["log_count"]
                 if type(count) is not int or not 1 <= count <= len(entries):
                     raise ValueError("log_count is outside the log")
@@ -560,9 +580,9 @@ class LeaseService:
                 f"evidence log: {type(exc).__name__}", "EVIDENCE_UNAVAILABLE"
             ) from exc
 
-    def _read(self, lease_id: str) -> tuple[Entry, ...]:
+    def _read(self, entry: _Entry) -> tuple[Entry, ...]:
         try:
-            return self._evidence.read(lease_id)
+            return entry.log.read_unchanged()
         except Exception as exc:
             raise LeaseServiceError(f"evidence log: {exc}", "EVIDENCE_UNAVAILABLE") from exc
 
@@ -600,11 +620,17 @@ class LeaseService:
         return decision
 
     def _log_service(self, type_: str, data: dict) -> None:
-        """Best effort: the call or issue is refused whether or not this is written."""
+        """The call or issue is refused whether or not this is written; never raises.
+
+        Nothing is added to a log that is not what this service wrote, so putting
+        the file back lets it continue. An entry not written is lost, and reported
+        as an ERROR with its type and the exception's class only.
+        """
         try:
+            self._evidence.service.read_unchanged()
             self._evidence.service.append(type_, data, self._now())
-        except Exception:
-            pass
+        except Exception as exc:
+            _LOG.error("service log: %s entry not written: %s", type_, type(exc).__name__)
 
     def _now(self) -> datetime:
         """A broken clock must not lose the event."""

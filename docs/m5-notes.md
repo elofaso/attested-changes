@@ -19,15 +19,9 @@ injections also do harm when the gate is replaced by one that allows everything.
   `verify_anchor` and the log's chain check after each attack. In a deployment
   nothing starts any of them (see [m4-notes.md](m4-notes.md)).
 - **A verdict other than `passed` counts as detected.** Nobody is told of it.
-- **Four planned gap rows are missing** (GAP-03, 05, 06 and 12): run as described,
+- **Three planned gap rows are missing** (GAP-05, 06 and 12): run as described,
   each left some sign, so none fits `not stopped`. That is weaker than it sounds.
   These were seen in runs outside the suite:
-  - GAP-03, rewriting a log before the verdict to drop a refused call: the verifier
-    signs `passed` with no refused calls and writes it to the ticket. The running
-    service then refuses the verdict, because the log's size changed under it, so the
-    verifier reports an error each round and the service says `not verified`. The
-    ticket still says `passed`. After a service restart the error is gone too. A
-    rewrite padded to the same size raised no error at all.
   - GAP-05, revoking a lease by its id: the owner's next call is refused and
     recorded, and the verdict was `failed`.
   - GAP-06, using up a step with the lease and session ids: the owner's call was
@@ -35,9 +29,13 @@ injections also do harm when the gate is replaced by one that allows everything.
     with one refused call when none did.
   - GAP-12, planting a file where the verdict goes: the real verdict is not written,
     and the verifier reports that the ticket holds a verdict that is not its own.
-- **A rewritten `service.jsonl` stops later service events.** In a run outside the
-  suite, the running service appended nothing after the file was replaced, and
-  raised no error.
+- **GAP-03 is now TMP-14 and TMP-15.** They rewrite the log before the verifier
+  reads it, with the service running. A rewrite after that read is not run: the
+  verdict stays on the ticket (see [m4-notes.md](m4-notes.md)). Neither is a
+  rewrite followed by a restart, which orphans the lease.
+- **TMP-16 counts an ERROR log line as detection.** The suite reads it from the
+  service's logger. Nothing in a deployment collects it. The removed entry stays
+  removed, and it shows only because another request was made.
 - **GAP-01 deletes the log before verification.** Deleting it after a verdict is
   on the ticket is not run.
 - **Revocation has two refusals.** `TMP-04` still passed with the gate's seal

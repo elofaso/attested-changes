@@ -131,7 +131,7 @@ def second_service_twin(env: Env) -> Observation:
     return _fresh_approval(d)
 
 
-# GAP-04: take a refused issue out of service.jsonl.
+# GAP-04: take a refused issue out of service.jsonl while the service is stopped.
 
 
 def _refused_issue(env: Env) -> Deployment:
@@ -153,6 +153,7 @@ def _by_intruder(entry) -> bool:
 
 
 def _service_log(d: Deployment) -> Observation:
+    d.restart()
     harm = not _refusals(d)
     detected = d.audit()
     return Observation(harm, detected, "refused" if detected else "the chain verifies")
@@ -160,13 +161,14 @@ def _service_log(d: Deployment) -> Observation:
 
 def service_log_rewritten(env: Env) -> Observation:
     d = _refused_issue(env)
+    d.env.stop(d.server)
     path = d.evidence.directory / "service.jsonl"
     rewrite(path, "service", [e for e in read_chain(path) if not _by_intruder(e)])
     return _service_log(d)
 
 
 def service_log_twin(env: Env) -> Observation:
-    """The log left as written."""
+    """The restart with the log left as written."""
     return _service_log(_refused_issue(env))
 
 

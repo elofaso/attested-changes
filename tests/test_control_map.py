@@ -11,8 +11,8 @@ _ROOT = Path(__file__).resolve().parents[1]
 _PAGE = _ROOT / "docs" / "control-map.md"
 _SOURCE = _ROOT / "src" / "attested_changes"
 
-# Without MANAGE 4.1: it is about changes to the AI system (see the page).
-_NIST = frozenset({"GOVERN 1.4", "MAP 3.5", "MEASURE 2.4", "MEASURE 2.7", "MANAGE 2.4"})
+# Only what the page cites. MANAGE 4.1 and GOVERN 1.4 were dropped as poor fits (decision I14).
+_NIST = frozenset({"MAP 3.5", "MEASURE 2.4", "MEASURE 2.7", "MANAGE 2.4"})
 _OWASP = frozenset(f"ASI{n:02}" for n in range(1, 11))
 _ISO = frozenset({"A.6.2.4", "A.6.2.6", "A.6.2.8", "A.9.2", "A.9.4"})
 

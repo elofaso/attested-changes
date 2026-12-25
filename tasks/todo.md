@@ -79,7 +79,7 @@ Decisions I10 to I13, approved by Eric 2026-12-24. Spec: docs/m6-spec.md.
 - [x] keyfiles.py, cli.py: keygen, approve, serve, verify; tests/test_keyfiles.py, test_cli.py
 - [x] faketarget_http.py: fake target with a gated call route and a read-only route; tests/test_faketarget_http.py
 - [x] examples/demo: three parts, separate processes, output compared with transcript.txt; tests/test_demo.py
-- [x] docs/control-map.md: 12 controls, 11 gaps; tests/test_control_map.py. Eric's review of fit: rows 1 to 7 done 2026-12-24 (his decisions: MANAGE 4.1 dropped from rows 1 to 5, it is about changes to the AI system; MANAGE 2.4 dropped from row 7, an outage is not switching off a misbehaving system); rows 8 to 12 open
+- [x] docs/control-map.md: 12 controls, 11 gaps; tests/test_control_map.py. Fit of all 12 control rows reviewed by Eric 2026-12-24 (decision I14)
 - [x] README rewrite: demo transcript and attack counts held to the code by tests/test_demo.py and test_readme.py
 - [x] docs/m6-notes.md: gaps of the commands, demo and control map
 - [x] Full tests: 871 passed, 2 skipped (.venv 3.15.2; fresh venv 3.12.12 with `.[dev]` only)

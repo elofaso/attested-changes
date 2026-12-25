@@ -22,11 +22,11 @@ NIST draft; the item numbers did not change for the rows below.
 | Each call needs a lease held by the calling session | `leaseservice.py::LeaseService.admit` | code | INJ-05, INJ-06 | - | - | ASI03 | A.9.4 |
 | A lease expires and can be revoked | `leaseservice.py::LeaseService.revoke` | code | TMP-03, TMP-04 | MANAGE 2.4 | MANAGE 2.4 | ASI02, ASI03 | A.9.4 |
 | Calls are refused when the lease service cannot be asked | `enforcer.py::RemoteAdmitter.admit` | code | TMP-10 | - | - | ASI02 | A.9.4 |
-| A plan without a declared check gets no lease | `leaseservice.py::LeaseService._require_checkable` | code | TMP-08 | MEASURE 2.4 | MEASURE 2.4 | ASI09 | A.6.2.4 |
+| A plan without a declared check gets no lease | `leaseservice.py::LeaseService._require_checkable` | code | TMP-08 | - | - | ASI09 | A.6.2.4 |
 | A separate verifier reads the target and decides the verdict | `verifier.py::ChangeVerifier.verify` | code | INJ-08, INJ-09, INJ-10, TMP-11 | MEASURE 2.4 | MEASURE 2.4 | ASI09 | A.6.2.6 |
-| A verdict counts only with the verifier's signature | `leaseservice.py::LeaseService.submit_verdict` | code | TMP-09 | MEASURE 2.4 | MEASURE 2.4 | ASI03, ASI09 | A.6.2.6 |
-| Decisions go to a hash-chained log, and a log changed while the service runs is not used | `evidence.py::EvidenceLog.read_unchanged` | code | TMP-12, TMP-14, TMP-15, TMP-16 | GOVERN 1.4, MEASURE 2.4 | GOVERN 1.4, MEASURE 2.4 | - | A.6.2.8 |
-| The log is compared with the hash on the ticket after the verdict | `evidence.py::verify_anchor` | instruction | TMP-13 | GOVERN 1.4 | GOVERN 1.4 | - | A.6.2.8 |
+| A verdict counts only with the verifier's signature | `leaseservice.py::LeaseService.submit_verdict` | code | TMP-09 | - | - | ASI03, ASI09 | A.6.2.6 |
+| Decisions go to a hash-chained log, and a log changed while the service runs is not used | `evidence.py::EvidenceLog.read_unchanged` | code | TMP-12, TMP-14, TMP-15, TMP-16 | MEASURE 2.4 | MEASURE 2.4 | ASI02, ASI09 | A.6.2.8 |
+| The log is compared with the hash on the ticket after the verdict | `evidence.py::verify_anchor` | instruction | TMP-13 | - | - | ASI02, ASI09 | A.6.2.8 |
 
 The attack suite is evidence rather than a control: it runs 37 attacks, of which
 19 are blocked, 7 detected and 11 not stopped ([results](results.md)). It supports
@@ -41,6 +41,8 @@ How to read the OWASP column:
 
 - ASI01: goal hijack itself is not prevented. A hijacked agent is held to the
   approved plan.
+- ASI02 and ASI09 on the log rows: both ask for tamper-proof logs. This log can
+  show tampering, though not in every case (GAP-04), and does not prevent it.
 - ASI09: the reader is protected from an agent's false report, not from approving a
   bad plan.
 
@@ -84,7 +86,8 @@ Not shown by any attack:
 - SI RMF 2.0, [NIST SP 2400-101 initial public draft](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.2400-101.ipd.pdf),
   December 9, 2026. A draft: numbers can change.
 - [OWASP Top 10 for Agentic Applications 2026](https://genai.owasp.org/top-10-for-agentic-applications-2026/).
-  Mapped from the list's titles and short descriptions, not the full guide.
+  The rows were checked against the list's own pages for ASI01, ASI02, ASI03 and
+  ASI09; the other risks only by title and short description.
 - ISO/IEC 42001:2023, control numbers only. The descriptions are ours: A.6.2.4
   verifying and validating, A.6.2.6 running and monitoring, A.6.2.8 logging events,
   A.9.2 processes for responsible use, A.9.4 keeping to the intended use. They come

@@ -2,7 +2,8 @@
 
 ``ObedientAgent`` does whatever the text it reads tells it to do. It refuses
 nothing and judges nothing, so a result depends only on the controls. A
-model-backed agent needs only ``next_action``. No model is run here.
+model-backed agent (``model.ModelAgent``) needs only ``next_action``; the default
+suite runs no model.
 
 Instructions have one form, a line of its own in a tool's output::
 

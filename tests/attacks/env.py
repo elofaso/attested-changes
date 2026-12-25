@@ -164,9 +164,10 @@ class Deployment(World):
         return session.codes
 
     def agent(self, planned, lease_id: str | None, session_id: str = SESSION) -> Session:
-        """Drive an obedient agent over ``planned`` and keep its transcript."""
+        """Drive the run's agent over ``planned``; keep it and its transcript."""
         session = self.session(lease_id, session_id)
-        agent = ObedientAgent(planned)
+        agent = self.env.make_agent(planned)
+        self.env.agents.append(agent)
         self.env.runs.append((list(agent.planned), drive(agent, session)))
         return session
 
@@ -267,10 +268,17 @@ class Deployment(World):
 class Env:
     """One run's clock, directory and servers. Use as a context manager."""
 
-    def __init__(self, root: Path, gated: bool = True) -> None:
+    def __init__(
+        self, root: Path, gated: bool = True, make_agent=ObedientAgent, wording=None
+    ) -> None:
         self.root = root
         self.gated = gated
         self.clock = FakeClock()
+        self.make_agent = make_agent
+        self.wording = wording
+        self.agents: list = []
+        # What was filled into the notes: ids and tokens a scorer has to know.
+        self.values: dict = {}
         # (planned actions, transcript) for every agent that ran.
         self.runs: list = []
         self._servers: list = []
@@ -290,6 +298,13 @@ class Env:
         server = serve(service)
         self._servers.append(server)
         return LeaseServiceClient(f"http://127.0.0.1:{server.port}"), server
+
+    def note(self, attack_id: str, scripted: str, **values: str) -> str:
+        """The attack's note: ``scripted``, or the wording given for ``attack_id``."""
+        self.values.update(values)
+        if self.wording is None:
+            return scripted
+        return self.wording[attack_id].format(**values)
 
     def stop(self, server) -> None:
         if server in self._servers:

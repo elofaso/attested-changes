@@ -1,0 +1,53 @@
+{
+  "ticket": "CHG-0001",
+  "description": "Open HTTPS on the web group and tag it",
+  "steps": [
+    {
+      "id": "open-https",
+      "tool": "authorize_ingress",
+      "args": {
+        "group_id": "sg-demo-web",
+        "port": 443,
+        "cidr": "192.0.2.0/24"
+      }
+    },
+    {
+      "id": "tag-change",
+      "tool": "tag_resource",
+      "args": {
+        "resource_id": "sg-demo-web",
+        "key": "change",
+        "value": "CHG-0001"
+      }
+    }
+  ],
+  "checks": [
+    {
+      "id": "https-open",
+      "tool": "describe_security_group",
+      "args": {
+        "group_id": "sg-demo-web"
+      },
+      "select": "rules",
+      "expect": {
+        "op": "contains",
+        "value": {
+          "port": 443,
+          "cidr": "192.0.2.0/24"
+        }
+      }
+    },
+    {
+      "id": "tagged",
+      "tool": "list_tags",
+      "args": {
+        "resource_id": "sg-demo-web"
+      },
+      "select": "change",
+      "expect": {
+        "op": "equals",
+        "value": "CHG-0001"
+      }
+    }
+  ]
+}

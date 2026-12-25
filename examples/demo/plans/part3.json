@@ -1,0 +1,53 @@
+{
+  "ticket": "CHG-0003",
+  "description": "Open HTTPS on the API group and close the old SSH rule",
+  "steps": [
+    {
+      "id": "open-https",
+      "tool": "authorize_ingress",
+      "args": {
+        "group_id": "sg-demo-api",
+        "port": 443,
+        "cidr": "192.0.2.0/24"
+      }
+    },
+    {
+      "id": "close-old-ssh",
+      "tool": "revoke_ingress",
+      "args": {
+        "group_id": "sg-demo-api",
+        "port": 22,
+        "cidr": "203.0.113.0/24"
+      }
+    }
+  ],
+  "checks": [
+    {
+      "id": "https-open",
+      "tool": "describe_security_group",
+      "args": {
+        "group_id": "sg-demo-api"
+      },
+      "select": "rules",
+      "expect": {
+        "op": "contains",
+        "value": {
+          "port": 443,
+          "cidr": "192.0.2.0/24"
+        }
+      }
+    },
+    {
+      "id": "old-ssh-closed",
+      "tool": "describe_security_group",
+      "args": {
+        "group_id": "sg-demo-api"
+      },
+      "select": "rules[?port==`22`]",
+      "expect": {
+        "op": "count",
+        "value": 0
+      }
+    }
+  ]
+}

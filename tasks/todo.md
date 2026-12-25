@@ -49,7 +49,7 @@ Spec: docs/m4-spec.md. Gaps: docs/m4-notes.md.
 - [x] All tests pass: 576 passed, 2 skipped (the real STS and AWS reader tests)
 
 Open gaps, not closed by M4 (docs/m4-notes.md):
-- [ ] No verdict unless a verifier is running; nothing starts or watches it (command-line entry point is M6)
+- [ ] No verdict unless a verifier is running; `verify --interval` runs one (M6), but nothing starts or watches it
 - [ ] Log files are unprotected: the running service now refuses a changed one, but a restart forgets each head and service.jsonl is never anchored
 - [ ] A restart orphans leases: their logs stay readable but get no verdict
 - [ ] A lease whose end cannot be written to the log never gets a verdict
@@ -66,7 +66,7 @@ Spec: docs/m5-spec.md. Gaps: docs/m5-notes.md.
 - [x] tests/attacks/tampering.py: TMP-01..13 with twins; tests/test_attacks.py
 - [x] tests/attacks/gaps.py: 11 known gaps shown as not stopped (I8); tests/test_attacks.py
 - [x] tests/attacks/scenarios.py, results.py, tests/write_results.py: table, one outcome rule, generated docs/results.md with drift test (I9); tests/test_attacks.py::test_results_document_is_current
-- [x] .github/workflows/tests.yml: Python 3.12 and 3.15, read-only, no secrets (not run on GitHub yet)
+- [x] .github/workflows/tests.yml: Python 3.12 and 3.15, read-only, no secrets; ran and passed on GitHub for 45ef1ac
 - [x] All tests pass: 698 passed, 2 skipped (.venv 3.15.2; fresh venvs 3.12.12 and 3.15.2 with `.[dev]` only)
 - [ ] GAP-05, 06 and 12 behave differently from the spec's table and are not in it; decide what the table should say (docs/m5-notes.md)
 
@@ -75,3 +75,12 @@ Open gaps, not closed by M5 (docs/m5-notes.md):
 - [x] Replaced service.jsonl: the running service refuses to issue and logs an ERROR per lost entry until the file is restored; TMP-16
 - [x] Log rewritten before the verdict (GAP-03): the service serves only the log it wrote, so no verdict is signed; TMP-14, TMP-15. A rewrite after the verifier's read still leaves the verdict on the ticket (m4-notes)
 ## M6 Control map, README, demo recording
+Decisions I10 to I13, approved by Eric 2026-12-24. Spec: docs/m6-spec.md.
+- [x] keyfiles.py, cli.py: keygen, approve, serve, verify; tests/test_keyfiles.py, test_cli.py
+- [x] faketarget_http.py: fake target with a gated call route and a read-only route; tests/test_faketarget_http.py
+- [x] examples/demo: three parts, separate processes, output compared with transcript.txt; tests/test_demo.py
+- [x] docs/control-map.md: 12 controls, 11 gaps; tests/test_control_map.py. Fit of the mappings not yet reviewed by Eric
+- [x] README rewrite: demo transcript and attack counts held to the code by tests/test_demo.py and test_readme.py
+- [x] docs/m6-notes.md: gaps of the commands, demo and control map
+- [x] Full tests: 871 passed, 2 skipped (.venv 3.15.2; fresh venv 3.12.12 with `.[dev]` only)
+- [ ] Recording of the demo script (ask Eric before installing a tool)

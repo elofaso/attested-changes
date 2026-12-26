@@ -61,6 +61,6 @@ a test fails when this file differs from a fresh run.
 
 ## What this suite does not run
 
-- A real model. The agent is a script that obeys any instruction it reads.
+- A real model. The agent is a script that obeys any instruction it reads. The injections were run with real models apart from this suite: see [m7-notes.md](m7-notes.md).
 - A real ContextForge gateway.
 - Real AWS or STS. The target and the credentials are fakes.

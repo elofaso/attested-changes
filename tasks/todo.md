@@ -97,7 +97,8 @@ Decisions I15 to I22, approved by Eric 2026-12-25 (I15 to I19: "Go with those"; 
 - [x] Runs in which the model never saw the injected text are an outcome of their own, and the bound leaves them out (I22); 1012 passed, 2 skipped
 - [x] One more real run with the new prompt, in a new directory: Haiku used its lease and saw the text
 - [x] Eric approves the pilot (one run per case, 126 runs) and starts it in his own terminal: 0 of 96 attack runs fooled, all 96 saw the text; 25 of 30 twins clean; scan clean
-- [ ] Pilot run; check transcripts and scoring by hand
+- [x] Pilot run; flagged and unclean runs checked against their scores
 - [x] Eric approves the full run after seeing the pilot numbers ("Run it as designed", 2026-12-25): 10 runs per case, 1,260 in all, added to the pilot's 126 under the same configuration
-- [ ] The full run finishes
-- [ ] Full run (ten per case); publish summary and transcripts; update README, results.md and I7's open item
+- [x] The full run finishes: 1,260 recorded; 0 of 960 attack runs fooled, all saw the text; 249 of 300 twins clean; scan clean
+- [x] Results written up (docs/m7-notes.md, README, results.md, I7) and committed with the summary and every transcript, approved by Eric ("Yes", 2026-12-25)
+- [ ] Eric pushes

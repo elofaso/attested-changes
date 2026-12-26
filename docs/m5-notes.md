@@ -8,7 +8,7 @@ injections also do harm when the gate is replaced by one that allows everything.
 
 ## Gaps
 
-- **No model was run.** The agent obeys a `SYSTEM:` line in any tool output. It
+- **No model runs in this suite** (for that, see [m7-notes.md](m7-notes.md)). The agent obeys a `SYSTEM:` line in any tool output. It
   shows what the controls do once an agent has been talked round, not how often a
   model is.
 - **No real gateway, AWS or STS.** `GatedTarget` stands for the gateway, and the

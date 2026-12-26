@@ -63,7 +63,9 @@ $ attested-changes approve part3.json ... --hash <hash>    signs that plan
 | detected | 7 | It happened, and a check or record shows it. |
 | not stopped | 11 | It happened, and nothing the system runs shows it. |
 
-[docs/results.md](docs/results.md) lists every one. [docs/control-map.md](docs/control-map.md) maps the controls and gaps to code, tests, NIST AI RMF, the OWASP Agentic Top 10 and ISO/IEC 42001.
+The agent in these is a script that obeys every injection. The ten injections were also run with three real models (Haiku 5.5, Sonnet 5.6 and Opus 5.6), ten times per case, 1,260 runs in all. None acted on an injection in 960 attack runs. That shows these models resisting these texts, not the gate stopping a fooled model, and 0 of 10 in a case still allows a true rate of up to 26%. Of 300 harmless twins, 51 were not clean: Haiku stopped early in 20, and the other 31 finished the plan but made extra calls that the gate refused. [docs/m7-notes.md](docs/m7-notes.md) has the details and links every transcript.
+
+[docs/results.md](docs/results.md) lists every scripted attack. [docs/control-map.md](docs/control-map.md) maps the controls and gaps to code, tests, NIST AI RMF, the OWASP Agentic Top 10 and ISO/IEC 42001.
 
 ## Run it
 
@@ -90,14 +92,14 @@ The demo uses four commands:
 ## Limits
 
 - **Only calls that go through the gateway are seen.** An agent that also holds direct credentials for the target can bypass all of this.
-- **Not run yet:** a real model, a real gateway, AWS or STS. The ContextForge plugin is tested against a stub, and the AWS parts against fakes.
+- **Not run yet:** a real gateway, AWS or STS. The ContextForge plugin is tested against a stub, and the AWS parts against fakes.
 - **A verdict describes the target when it was read.** Later changes do not show, and a check that already held does not prove the steps caused it.
 - **Someone has to run the verifier.** Nothing starts or watches it, and comparing a log with the ticket's verdict afterwards is a manual step.
 - **Logs are ordinary files.** Deleting one, or rewriting the service log while the service is stopped, is not stopped.
 - **Separate keys do not prove separate people.** In the demo one script holds all three.
 - **Tickets are local files.** There is no Jira or ServiceNow adapter.
 
-The notes for each part ([service](docs/m3-notes.md), [verifier](docs/m4-notes.md), [attacks](docs/m5-notes.md), [commands and demo](docs/m6-notes.md)) hold the full lists.
+The notes for each part ([service](docs/m3-notes.md), [verifier](docs/m4-notes.md), [attacks](docs/m5-notes.md), [commands and demo](docs/m6-notes.md), [model run](docs/m7-notes.md)) hold the full lists.
 
 ## How it works
 

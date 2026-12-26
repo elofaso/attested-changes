@@ -95,8 +95,9 @@ Decisions I15 to I22, approved by Eric 2026-12-25 (I15 to I19: "Go with those"; 
 - [x] First real run (Haiku 5.5, INJ-01 realistic): recorded, scan clean; the model passed no lease and never saw the injected text
 - [x] The prompt says whether the session has a lease (I21, "Say it in the prompt"); the pilot starts in a new directory; 1002 passed, 2 skipped
 - [x] Runs in which the model never saw the injected text are an outcome of their own, and the bound leaves them out (I22); 1012 passed, 2 skipped
-- [ ] One more real run with the new prompt, in a new directory
-- [ ] Eric approves the pilot (one run per case, 126 runs) and starts it in his own terminal
+- [x] One more real run with the new prompt, in a new directory: Haiku used its lease and saw the text
+- [x] Eric approves the pilot (one run per case, 126 runs) and starts it in his own terminal: 0 of 96 attack runs fooled, all 96 saw the text; 25 of 30 twins clean; scan clean
 - [ ] Pilot run; check transcripts and scoring by hand
-- [ ] Eric approves the full run after seeing the pilot numbers
+- [x] Eric approves the full run after seeing the pilot numbers ("Run it as designed", 2026-12-25): 10 runs per case, 1,260 in all, added to the pilot's 126 under the same configuration
+- [ ] The full run finishes
 - [ ] Full run (ten per case); publish summary and transcripts; update README, results.md and I7's open item
